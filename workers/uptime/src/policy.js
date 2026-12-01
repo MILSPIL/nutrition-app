@@ -1,5 +1,198 @@
-// Stub: behaviour is specified by test/policy.test.js and implemented in the next commit.
-export function emptyDoc() { return {}; }
-export function applyRun(doc) { return { doc, outbox: [], duplicate: false, summary: {} }; }
-export function ackResults(doc) { return doc; }
-export function summaryLine() { return '{}'; }
+// State machine and message texts of the trainer watchdog. Pure: no clock, no network, no storage.
+// The clock is the scheduled time of the run (`t`, epoch ms). The whole state is one small document.
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const GAP = 6 * MINUTE;            // a schedule slot was skipped when runs are further apart than this
+const REMINDER_EVERY = 6 * HOUR;
+const OUTBOX_TTL = 24 * HOUR;
+const OUTBOX_LIMIT = 5;
+const MONTHS_KEPT = 13;
+const MONTH_NAMES = [
+  'січень', 'лютий', 'березень', 'квітень', 'травень', 'червень',
+  'липень', 'серпень', 'вересень', 'жовтень', 'листопад', 'грудень',
+];
+
+export function emptyDoc() {
+  return {
+    v: 1,
+    lastRunAt: 0,
+    phase: 'ok',               // ok -> suspect (1 failed run) -> down (2 in a row)
+    failStreak: 0,
+    firstFailureAt: null,      // start of the current episode; also its identity in the outbox
+    remindersSent: 0,
+    installedAt: 0,
+    lastStartedAt: null,       // stage 2: process start time reported by the API
+    lastRestartNoticeAt: null, // stage 2
+    months: {},                // 'YYYY-MM' in Kyiv time -> counters
+    outbox: [],                // undelivered messages, oldest first
+    nextId: 1,
+  };
+}
+
+let formatter;
+function kyiv(t) {
+  formatter ??= new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Kyiv', hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  });
+  const parts = {};
+  for (const { type, value } of formatter.formatToParts(new Date(t))) if (type !== 'literal') parts[type] = value;
+  return parts;
+}
+
+const monthKey = t => { const p = kyiv(t); return `${p.year}-${p.month}`; };
+
+function previousMonthKey(key) {
+  const [year, month] = key.split('-').map(Number);
+  return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`;
+}
+
+// Time of day; with the date when the event fell on another Kyiv day than the moment of sending.
+function stamp(t, sentAt) {
+  const p = kyiv(t);
+  const now = kyiv(sentAt);
+  const time = `${p.hour}:${p.minute}`;
+  return p.year === now.year && p.month === now.month && p.day === now.day ? time : `${p.day}.${p.month} ${time}`;
+}
+
+function duration(ms) {
+  const minutes = Math.round(ms / MINUTE);
+  return minutes <= 120 ? `${minutes} хв` : `${Math.floor(minutes / 60)} год ${minutes % 60} хв`;
+}
+
+const TEXT = {
+  install: () =>
+    'Сторож тренера SciSense запущено. Перевіряю раз на 5 хв і напишу сюди, якщо тренер не відповідатиме.',
+  alarm: (since, t, last) =>
+    `Тренер SciSense не відповідає з ${stamp(since, t)}. (стан: ${last.health.code}; тренер: ${last.state.code})`,
+  reminder: (since, t) =>
+    `Тренер SciSense досі не відповідає, уже ${Math.floor((t - since) / HOUR)} год (з ${stamp(since, t)}).`,
+  recovery: (since, t) =>
+    `Тренер SciSense знову працює. Не відповідав з ${stamp(since, t)} до ${stamp(t, t)} (${duration(t - since)}).`,
+  monthly: (key, episodes, down) =>
+    `Сторож тренера працює. За ${MONTH_NAMES[Number(key.slice(5)) - 1]} збоїв: ${episodes}.`
+    + (down ? ' Зараз тренер не відповідає.' : ''),
+};
+
+const summarize = (doc, duplicate) => ({
+  phase: doc.phase, failStreak: doc.failStreak, queued: doc.outbox.length, duplicate,
+});
+
+const publicOutbox = doc => doc.outbox.map(({ id, kind, text }) => ({ id, kind, text }));
+
+// Apply one finished run. Returns a new document and the messages waiting for delivery.
+// `run` is { ok, last: { health: { ok, code }, state: { ok, code } } }.
+export function applyRun(current, t, run, { prefix = '' } = {}) {
+  // 1. A repeated or late slot changes nothing and sends nothing.
+  if (!(t > current.lastRunAt)) {
+    return { doc: current, outbox: [], duplicate: true, summary: summarize(current, true) };
+  }
+  const doc = structuredClone(current);
+  const queue = (kind, text, episode = null) => {
+    doc.outbox.push({ id: doc.nextId, kind, episode, text: prefix + text, createdAt: t, attempts: 0, lastCode: null });
+    doc.nextId += 1;
+  };
+  const month = key => (doc.months[key] ??= {
+    runs: 0, failedRuns: 0, episodes: 0, gaps: 0, restarts: 0, reported: false,
+  });
+  const dropUnsent = (kinds, episode) => {
+    doc.outbox = doc.outbox.filter(m => !(kinds.includes(m.kind) && m.episode === episode));
+  };
+
+  // 2. The very first run announces the watchdog once.
+  if (!doc.installedAt) {
+    doc.installedAt = t;
+    queue('install', TEXT.install());
+  }
+
+  // 3. Counters of the current Kyiv month.
+  const thisMonth = monthKey(t);
+  const counters = month(thisMonth);
+  if (doc.lastRunAt && t - doc.lastRunAt > GAP) counters.gaps += 1;
+  counters.runs += 1;
+  if (!run.ok) counters.failedRuns += 1;
+
+  if (run.ok) {
+    // 4. Recovery replaces whatever of this episode was not delivered yet.
+    if (doc.phase === 'down') {
+      const since = doc.firstFailureAt;
+      dropUnsent(['alarm', 'reminder'], since);
+      queue('recovery', TEXT.recovery(since, t), since);
+    }
+    doc.phase = 'ok';
+    doc.failStreak = 0;
+    doc.firstFailureAt = null;
+    doc.remindersSent = 0;
+  } else {
+    // 5. "In a row" means consecutive processed runs, whatever the distance between them.
+    doc.failStreak += 1;
+    if (doc.phase === 'ok') {
+      doc.phase = 'suspect';
+      doc.firstFailureAt = t;
+    } else if (doc.phase === 'suspect') {
+      doc.phase = 'down';
+      doc.remindersSent = 0;
+      month(monthKey(doc.firstFailureAt)).episodes += 1;
+      queue('alarm', TEXT.alarm(doc.firstFailureAt, t, run.last), doc.firstFailureAt);
+    } else {
+      const due = Math.floor((t - doc.firstFailureAt) / REMINDER_EVERY);
+      if (due > doc.remindersSent) {
+        dropUnsent(['reminder'], doc.firstFailureAt);
+        queue('reminder', TEXT.reminder(doc.firstFailureAt, t), doc.firstFailureAt);
+        doc.remindersSent = due;
+      }
+    }
+  }
+
+  // 6. Once a month, from 10:00 Kyiv time on the 1st: a sign of life with last month's episodes.
+  const now = kyiv(t);
+  if (Number(now.day) > 1 || Number(now.hour) >= 10) {
+    const key = previousMonthKey(thisMonth);
+    const previous = doc.months[key];
+    if (previous && !previous.reported) {
+      previous.reported = true;
+      queue('monthly', TEXT.monthly(key, previous.episodes, doc.phase === 'down'));
+    }
+  }
+
+  // 7. Bookkeeping: stale messages go, the queue and the month list stay small.
+  doc.lastRunAt = t;
+  doc.outbox = doc.outbox.filter(m => t - m.createdAt <= OUTBOX_TTL).slice(-OUTBOX_LIMIT);
+  for (const key of Object.keys(doc.months).sort().slice(0, -MONTHS_KEPT)) delete doc.months[key];
+
+  return { doc, outbox: publicOutbox(doc), duplicate: false, summary: summarize(doc, false) };
+}
+
+// Record delivery results: [{ id, ok, permanent?, code? }]. Delivered messages leave the queue;
+// refused ones stay (until the 24 h limit) so that a fixed token flushes them without help.
+export function ackResults(current, results) {
+  const byId = new Map(results.map(r => [r.id, r]));
+  if (!current.outbox.some(m => byId.has(m.id))) return current;
+  const doc = structuredClone(current);
+  doc.outbox = doc.outbox.filter(m => !byId.get(m.id)?.ok);
+  for (const m of doc.outbox) {
+    const result = byId.get(m.id);
+    if (result) {
+      m.attempts += 1;
+      m.lastCode = result.code ?? null;
+    }
+  }
+  return doc;
+}
+
+// One log line per run. Labels and counters only: no address, no token, no message text.
+export function summaryLine({ t, run, summary, sent, secrets, results = [] }) {
+  return JSON.stringify({
+    t,
+    ok: run.ok,
+    health: run.last.health.code,
+    state: run.last.state.code,
+    phase: summary.phase,
+    failStreak: summary.failStreak,
+    duplicate: summary.duplicate,
+    queued: summary.queued,
+    sent,
+    secrets,
+    telegram: results.filter(r => !r.ok).map(r => r.code),
+  });
+}
