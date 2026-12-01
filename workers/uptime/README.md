@@ -47,7 +47,7 @@ npm --prefix workers/uptime test
 
 Токен Cloudflare: Keychain `milspil-cloudflare` / `workers-deploy`, передається в `CLOUDFLARE_API_TOKEN` лише на час команди.
 
-1. Репетиція: `wrangler deploy --env test`, секрети в `scisense-uptime-test`. Тестова адреса `https://ntzg.pp.ua/__uptime-test` віддає сторінку сайту замість API, тому через два запуски приходить «ТЕСТ: Тренер SciSense не відповідає...». Потім `wrangler deploy --env test --var TARGET_BASE:https://ntzg.pp.ua`: приходить «ТЕСТ: ... знову працює». Після цього тимчасовий Worker видаляється (`wrangler delete --env test`).
+1. Репетиція: `wrangler deploy --env test`, секрети в `scisense-uptime-test`. Перший запуск надсилає «ТЕСТ: Сторож тренера SciSense запущено...». Тестова адреса `https://ntzg.pp.ua/__uptime-test` віддає сторінку сайту замість API, тому через два запуски приходить «ТЕСТ: Тренер SciSense не відповідає...». Потім `wrangler deploy --env test --var TARGET_BASE:https://ntzg.pp.ua`: приходить «ТЕСТ: ... знову працює». Разом три повідомлення з позначкою «ТЕСТ». Після цього тимчасовий Worker видаляється (`wrangler delete --env test`).
 2. Бойовий: `wrangler deploy`, секрети в `scisense-uptime`. Перший запуск надсилає «Сторож тренера SciSense запущено».
 3. Перевірка: у списку розкладів є `*/5 * * * *`; адреса `workers.dev` вимкнена.
 
