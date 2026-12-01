@@ -6,7 +6,7 @@ import { summaryLine } from '../src/policy.js';
 import { json, html, timeoutError, fakeFetch } from './helpers.js';
 
 const TOKEN = '1234567890:synthetic-token-for-tests-only';
-const CHAT = '8787899653';
+const CHAT = '100200300'; // вигаданий номер чату
 
 function send(handler) {
   const fetch = fakeFetch(handler);

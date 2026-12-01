@@ -66,7 +66,7 @@ Cloudflare Worker `scisense-uptime` в акаунті зони `ntzg.pp.ua`, Cro
 2. Якщо в спробі не обидва запити успішні: пауза 20 с і одна повторна спроба.
 3. Запуск успішний, якщо хоч в одній спробі успішні обидва запити. Інакше невдалий. Повільна, але правильна відповідь (20 с) це успіх.
 4. `apply(t, run)` оновлює стан і повертає чергу повідомлень. Worker надсилає їх по черзі (таймаут 10 с на кожне), потім `ack`. Після першої відмови Telegram решта черги в цьому запуску не надсилається: порядок повідомлень зберігається.
-5. Секретів немає (вікно між розгортанням і записом секретів): перевірка і `apply` виконуються, у Telegram нічого не йде, у журналі `secrets_missing`, черга зберігається.
+5. Секретів немає (вікно між розгортанням і записом секретів): перевірка і `apply` виконуються, у Telegram нічого не йде, у журнальному рядку `"secrets":false`, черга зберігається.
 
 `TARGET_BASE`, `TARGET_ORIGIN` і `MESSAGE_PREFIX` це звичайні змінні Worker: у бойовому `https://ntzg.pp.ua`, `https://ntzg.pp.ua` і порожньо. `PAUSE_MS` (типово 20000) потрібна лише тестам на справжньому рушії.
 
@@ -113,15 +113,15 @@ Cloudflare Worker `scisense-uptime` в акаунті зони `ntzg.pp.ua`, Cro
 - `<a>` і `<b>` беруться з останньої спроби другого невдалого запуску. Значення (повний перелік): `ок`, `HTTP <код>`, `HTTP <код>, не JSON`, `ok:false`, `таймаут`, `немає зʼєднання`.
 - Перед кожним текстом ставиться `MESSAGE_PREFIX`.
 - Межі на часті пари «не відповідає / знову працює» немає: кожен епізод із двох невдалих запусків поспіль дає свою пару.
-- Можливий дубль: якщо Worker обірвався після відповіді Telegram і до `ack`, повідомлення піде ще раз наступним запуском. Після `ack` не перевідправляється.
+- Можливий дубль: якщо Worker обірвався після відповіді Telegram і до `ack`, повідомлення піде ще раз наступним запуском. Так само, якщо таймаут 10 с спрацював уже після того, як Telegram прийняв повідомлення. Після `ack` не перевідправляється.
 
 Правила Е2 для `restart` (записані зараз, щоб стан не переробляти): перша поява `startedAt` і зміна `startedAt` у запуску, який дає `recovery`, записуються без повідомлення; `restart` ставиться лише у фазі `ok` і не частіше 1 на годину; `restarts` місяця рахує всі зміни.
 
 ### Бот і секрети
 
-- Бот тренера (рішення Юрія 01.12), чат `8787899653`. Токен: Keychain `scisense-uptime-telegram` / `bot-token`, Юрій кладе прихованим вводом. У Worker токен і номер чату йдуть секретами `TELEGRAM_BOT_TOKEN` і `TELEGRAM_CHAT_ID` через stdin (`wrangler secret put` приймає значення з каналу, звірено з документацією). У репозиторії і в аргументах команд їх немає.
+- Бот тренера (рішення Юрія 01.12), особистий чат Юрія з цим ботом. Номер чату Юрій назвав 01.12; це особисті дані, тому в репозиторії його немає: він лежить лише в теці оператора `.agents/runtime/deployment/` (поза git). Токен: Keychain `scisense-uptime-telegram` / `bot-token`, Юрій кладе прихованим вводом. У Worker токен і номер чату йдуть секретами `TELEGRAM_BOT_TOKEN` і `TELEGRAM_CHAT_ID` через stdin (`wrangler secret put` приймає значення з каналу, звірено з документацією). У репозиторії і в аргументах команд їх немає.
 - Заборона: на токені бота тренера викликаються лише `sendMessage`, `getMe`, `getChat`. `getUpdates`, `setWebhook`, `deleteWebhook` не викликаються ніколи, ні в коді, ні руками: це живий бот, і забрати його оновлення означає заглушити тренера в Telegram.
-- Звірка номера чату до першого розгортання: короткий скрипт бере токен із Keychain, викликає `getMe` і `getChat` і друкує лише три ознаки: номер бота не дорівнює `8787899653`; `getChat.id` дорівнює `8787899653`; `getChat.type` дорівнює `private`. Імен і токена не друкує. Не сходиться: стоп і питання Юрію.
+- Звірка номера чату до першого розгортання: короткий скрипт бере токен із Keychain, викликає `getMe` і `getChat` і друкує лише три ознаки: номер бота не дорівнює номеру чату; `getChat.id` дорівнює номеру чату; `getChat.type` дорівнює `private`. Імен і токена не друкує. Не сходиться: стоп і питання Юрію.
 - Після перевипуску токена бота тренера секрет Worker треба оновити, інакше сторож мовчки оніміє. Записується в `workers/uptime/README.md`.
 
 ### Чесні межі сторожа
@@ -251,7 +251,7 @@ K11-K15 запускаються лише в GitHub: `gh workflow run hermes-per
 
 ## Зачіпає (повний перелік)
 
-- Е1, нове: `workers/uptime/` (`src/index.js`, `src/probe.js`, `src/policy.js`, `src/telegram.js`, `test/probe.test.js`, `test/policy.test.js`, `test/telegram.test.js`, `test/runtime.test.js`, `wrangler.toml`, `package.json`, `package-lock.json`, `README.md`). Е1, зміни: `.github/workflows/ci.yml`, `.gitignore` (`workers/uptime/.wrangler/`), `server/api.test.mjs` (лише новий тест K8b).
+- Е1, нове: `workers/uptime/` (`src/index.js`, `src/probe.js`, `src/policy.js`, `src/telegram.js`, `test/probe.test.js`, `test/policy.test.js`, `test/telegram.test.js`, `test/runtime.test.js`, `test/helpers.js`, `wrangler.toml`, `package.json`, `package-lock.json`, `README.md`). Е1, зміни: `.github/workflows/ci.yml`, `.gitignore` (`workers/uptime/.wrangler/`), `server/api.test.mjs` (лише новий тест K8b).
 - Е2: `deploy/personal/scisense-api.service`; `server/main.mjs`, `server/api.mjs`, `server/api.test.mjs`, `server/trainer/gateway-core.test.mjs`; `scripts/hermes-personal-systemd-ci.py`, `scripts/hermes-personal-systemd-ci.mjs`, `scripts/hermes-personal-systemd-client.mjs`, `scripts/hermes-personal-native-systemd-ci.py`, `server/trainer/hermes-personal-systemd.Dockerfile`, `.github/workflows/hermes-personal-linux.yml`; `docs/deployment/hermes-personal-v3-01.md`, `docs/deployment/hermes-personal-linux-01.md`; `workers/uptime/` (перезапуски).
 - Е3: `src/services/trainerApi.js`, `src/services/trainerSession.js`, `src/services/voiceApi.js`, `src/components/TrainerChat.js`, їхні тести, `package.json`, `src/data/releases.js`.
 - Завжди: `PROJECT-INFO.md`, журнал.
@@ -263,7 +263,7 @@ K11-K15 запускаються лише в GitHub: `gh workflow run hermes-per
 2. Без межі спроб краще, ніж «5 спроб і лежати»: з телефона Юрій службу підняти не може. Ціна: зламана служба стартує раз на 5 хв, доки не полагодять.
 3. Місячне повідомлення «сторож працює» Юрію не заважає. Заважає: прибрати одним рядком.
 4. Проба `/manifest.json` відрізняє «лежить тренер» від «немає мережі». Не спрацює, якщо статичний файл віддасть кеш браузера: тому `no-store` і перевірка тестом K20.
-5. Чат `8787899653` це особистий чат Юрія з ботом тренера, і бот може писати туди першим (Юрій уже писав боту). Перевіряється скриптом звірки до розгортання.
+5. Названий Юрієм чат це особистий чат Юрія з ботом тренера, і бот може писати туди першим (Юрій уже писав боту). Перевіряється скриптом звірки до розгортання.
 6. Юрію підходять службові повідомлення в чаті тренера: разове «запущено», два з позначкою «ТЕСТ» під час K10, одне на місяць. Не підходять: прибрати `monthly` одним рядком; K10 без повідомлень не перевірити.
 7. Підзапити Worker до власної зони `ntzg.pp.ua` не блокує захист Cloudflare (WAF, боти). Якщо блокує, K10 з перемиканням на справжню адресу не дасть «знову працює»: видно до розгортання бойового.
 8. Тимчасовий Worker `scisense-uptime-test` можна видалити разом з його Durable Object. Документація цього прямо не підтвердила; не вийде: лишається без розкладу і без секретів, шкоди немає.

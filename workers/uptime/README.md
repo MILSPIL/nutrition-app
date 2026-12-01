@@ -39,7 +39,7 @@ npm --prefix workers/uptime test
 
 ## Секрети
 
-`TELEGRAM_BOT_TOKEN` і `TELEGRAM_CHAT_ID`. Джерело: Keychain `scisense-uptime-telegram` (`bot-token`) і номер чату зі спеки. У Worker значення передаються лише через канал (`wrangler secret put <НАЗВА>` читає stdin), у файли й аргументи команд не потрапляють. Без секретів Worker працює, але нічого не надсилає і пише в журнал `"secrets":false`.
+`TELEGRAM_BOT_TOKEN` і `TELEGRAM_CHAT_ID`. Джерело: Keychain `scisense-uptime-telegram` (`bot-token`) і номер чату з теки оператора (поза git; у репозиторії його немає). У Worker значення передаються лише через канал (`wrangler secret put <НАЗВА>` читає stdin), у файли й аргументи команд не потрапляють. Без секретів Worker працює, але нічого не надсилає і пише в журнал `"secrets":false`.
 
 Після перевипуску токена бота тренера секрет Worker треба оновити, інакше сторож мовчки оніміє.
 

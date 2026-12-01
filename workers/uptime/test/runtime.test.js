@@ -9,7 +9,7 @@ import { Miniflare, Response, Log, LogLevel, convertV4MiniflareOptions } from 'm
 // Real workerd: the schedule handler, the SQLite-backed Durable Object and Intl with Europe/Kyiv.
 // Every outbound request lands in outbound(); nothing reaches the network.
 const TOKEN = '1234567890:synthetic-token-for-tests-only';
-const CHAT = '8787899653';
+const CHAT = '100200300'; // вигаданий номер чату
 const BASE = 'https://trainer.test';
 const STEP = 300_000;
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
