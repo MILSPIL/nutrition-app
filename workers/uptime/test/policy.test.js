@@ -226,6 +226,40 @@ test('K6 подія в інший день: мітка з датою; трива
   ]);
 });
 
+test('K6 повідомлення з черги: мітки й тривалість рахуються на момент надсилання', () => {
+  // 10.12 21:40 UTC = 23:40 у Києві. Тривогу поставлено о 23:45, а доставляється після опівночі.
+  const night = Date.UTC(2026, 11, 10, 21, 40);
+  const alarm = sim({ at: night - STEP });
+  alarm.run(night, FAIL);
+  const sameDay = 'Тренер SciSense не відповідає з 23:40. (стан: HTTP 503, не JSON; тренер: таймаут)';
+  assert.deepEqual(alarm.texts(alarm.run(night + STEP, FAIL, { deliver: false })), [sameDay]);
+  assert.deepEqual(alarm.texts(alarm.run(night + 3 * STEP, FAIL, { deliver: false })), [sameDay]);
+  assert.deepEqual(alarm.texts(alarm.run(night + 4 * STEP, FAIL, { deliver: false })), [
+    'Тренер SciSense не відповідає з 10.12 23:40. (стан: HTTP 503, не JSON; тренер: таймаут)',
+  ]);
+
+  // Нагадування поставлено на 6-й годині, а йде на 8-й: число годин актуальне.
+  const reminder = sim();
+  for (let t = T0; t < T0 + 6 * HOUR; t += STEP) reminder.run(t, FAIL);
+  assert.deepEqual(reminder.texts(reminder.run(T0 + 6 * HOUR, FAIL, { deliver: false })), [
+    'Тренер SciSense досі не відповідає, уже 6 год (з 14:00).',
+  ]);
+  assert.deepEqual(reminder.texts(reminder.run(T0 + 8 * HOUR, FAIL, { deliver: false })), [
+    'Тренер SciSense досі не відповідає, уже 8 год (з 14:00).',
+  ]);
+
+  // «Знову працює» поставлено о 23:50, йде після опівночі: обидві мітки з датою, кінець простою той самий.
+  const back = sim({ at: night - STEP });
+  back.run(night, FAIL);
+  back.run(night + STEP, FAIL);
+  assert.deepEqual(back.texts(back.run(night + 2 * STEP, OK, { deliver: false })), [
+    'Тренер SciSense знову працює. Не відповідав з 23:40 до 23:50 (10 хв).',
+  ]);
+  assert.deepEqual(back.texts(back.run(night + 4 * STEP, OK, { deliver: false })), [
+    'Тренер SciSense знову працює. Не відповідав з 10.12 23:40 до 10.12 23:50 (10 хв).',
+  ]);
+});
+
 test('K6 префікс стоїть перед кожним текстом', () => {
   const s = sim({ installed: false, prefix: 'ТЕСТ: ' });
   assert.match(s.texts(s.run(T0 - STEP, OK))[0], /^ТЕСТ: Сторож тренера SciSense запущено\./);
@@ -276,6 +310,33 @@ test('K7 місячне під час простою: з дописом, епі�
   assert.deepEqual(s.texts(report), [
     'Тренер SciSense досі не відповідає, уже 10 год (з 31.12 23:55).',
     'Сторож тренера працює. За грудень збоїв: 1. Зараз тренер не відповідає.',
+  ]);
+});
+
+test('K7 місячне застрягло в черзі: допис про простій відповідає моменту надсилання', () => {
+  // Звіт поставлено під час простою і не доставлено; тренер ожив: допису вже немає.
+  const s = sim();
+  const start = Date.UTC(2026, 11, 31, 21, 55);
+  s.run(start, FAIL);
+  s.run(start + STEP, FAIL);
+  const stuck = s.run(Date.UTC(2027, 0, 1, 8, 0), FAIL, { deliver: false });
+  assert.deepEqual(s.kinds(stuck), ['reminder', 'monthly']);
+  const back = s.run(Date.UTC(2027, 0, 1, 8, 5), OK, { deliver: false });
+  assert.deepEqual(s.texts(back), [
+    'Сторож тренера працює. За грудень збоїв: 1.',
+    'Тренер SciSense знову працює. Не відповідав з 31.12 23:55 до 10:05 (10 год 10 хв).',
+  ]);
+
+  // Навпаки: звіт поставлено при живому тренері, а до доставки тренер упав.
+  const calm = sim();
+  const first = calm.run(Date.UTC(2027, 0, 1, 8, 0), OK, { deliver: false });
+  assert.deepEqual(calm.texts(first), ['Сторож тренера працює. За грудень збоїв: 0.']);
+  const suspect = calm.run(Date.UTC(2027, 0, 1, 8, 5), FAIL, { deliver: false });
+  assert.deepEqual(calm.texts(suspect), ['Сторож тренера працює. За грудень збоїв: 0.']);
+  const down = calm.run(Date.UTC(2027, 0, 1, 8, 10), FAIL, { deliver: false });
+  assert.deepEqual(calm.texts(down), [
+    'Сторож тренера працює. За грудень збоїв: 0. Зараз тренер не відповідає.',
+    'Тренер SciSense не відповідає з 10:05. (стан: HTTP 503, не JSON; тренер: таймаут)',
   ]);
 });
 
@@ -330,7 +391,7 @@ test('стан: повний перелік полів і незмінність
   assert.deepEqual(doc, frozen);
   assert.notEqual(result.doc, doc);
   assert.deepEqual(Object.keys(result.doc.outbox[0]).sort(), [
-    'attempts', 'createdAt', 'episode', 'id', 'kind', 'lastCode', 'text',
+    'attempts', 'createdAt', 'data', 'episode', 'id', 'kind', 'lastCode',
   ]);
 });
 

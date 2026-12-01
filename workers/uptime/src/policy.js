@@ -60,25 +60,31 @@ function duration(ms) {
   return minutes <= 120 ? `${minutes} хв` : `${Math.floor(minutes / 60)} год ${minutes % 60} хв`;
 }
 
+// A text is composed when the queue is handed out for sending, not when the message is queued:
+// a message that waited for Telegram must still be true at the moment it is sent.
+// `m` is a queue entry, `now` the run that sends it, `phase` the trainer's state in that run.
 const TEXT = {
   install: () =>
     'Сторож тренера SciSense запущено. Перевіряю раз на 5 хв і напишу сюди, якщо тренер не відповідатиме.',
-  alarm: (since, t, last) =>
-    `Тренер SciSense не відповідає з ${stamp(since, t)}. (стан: ${last.health.code}; тренер: ${last.state.code})`,
-  reminder: (since, t) =>
-    `Тренер SciSense досі не відповідає, уже ${Math.floor((t - since) / HOUR)} год (з ${stamp(since, t)}).`,
-  recovery: (since, t) =>
-    `Тренер SciSense знову працює. Не відповідав з ${stamp(since, t)} до ${stamp(t, t)} (${duration(t - since)}).`,
-  monthly: (key, episodes, down) =>
-    `Сторож тренера працює. За ${MONTH_NAMES[Number(key.slice(5)) - 1]} збоїв: ${episodes}.`
-    + (down ? ' Зараз тренер не відповідає.' : ''),
+  alarm: (m, now) =>
+    `Тренер SciSense не відповідає з ${stamp(m.episode, now)}. (стан: ${m.data.health}; тренер: ${m.data.state})`,
+  reminder: (m, now) =>
+    `Тренер SciSense досі не відповідає, уже ${Math.floor((now - m.episode) / HOUR)} год (з ${stamp(m.episode, now)}).`,
+  // The outage ended in the run that queued the message (`createdAt`), whenever it gets delivered.
+  recovery: (m, now) =>
+    `Тренер SciSense знову працює. Не відповідав з ${stamp(m.episode, now)} до ${stamp(m.createdAt, now)}`
+    + ` (${duration(m.createdAt - m.episode)}).`,
+  monthly: (m, now, phase) =>
+    `Сторож тренера працює. За ${MONTH_NAMES[Number(m.data.month.slice(5)) - 1]} збоїв: ${m.data.episodes}.`
+    + (phase === 'down' ? ' Зараз тренер не відповідає.' : ''),
 };
 
 const summarize = (doc, duplicate) => ({
   phase: doc.phase, failStreak: doc.failStreak, queued: doc.outbox.length, duplicate,
 });
 
-const publicOutbox = doc => doc.outbox.map(({ id, kind, text }) => ({ id, kind, text }));
+const render = (doc, now, prefix) =>
+  doc.outbox.map(m => ({ id: m.id, kind: m.kind, text: prefix + TEXT[m.kind](m, now, doc.phase) }));
 
 // Apply one finished run. Returns a new document and the messages waiting for delivery.
 // `run` is { ok, last: { health: { ok, code }, state: { ok, code } } }.
@@ -88,8 +94,10 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
     return { doc: current, outbox: [], duplicate: true, summary: summarize(current, true) };
   }
   const doc = structuredClone(current);
-  const queue = (kind, text, episode = null) => {
-    doc.outbox.push({ id: doc.nextId, kind, episode, text: prefix + text, createdAt: t, attempts: 0, lastCode: null });
+  // A queue entry keeps facts, not a finished text: `episode` is the first failure of its outage,
+  // `data` whatever else the text needs (see TEXT).
+  const queue = (kind, episode = null, data = null) => {
+    doc.outbox.push({ id: doc.nextId, kind, episode, data, createdAt: t, attempts: 0, lastCode: null });
     doc.nextId += 1;
   };
   const month = key => (doc.months[key] ??= {
@@ -102,7 +110,7 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
   // 2. The very first run announces the watchdog once.
   if (!doc.installedAt) {
     doc.installedAt = t;
-    queue('install', TEXT.install());
+    queue('install');
   }
 
   // 3. Counters of the current Kyiv month.
@@ -117,7 +125,7 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
     if (doc.phase === 'down') {
       const since = doc.firstFailureAt;
       dropUnsent(['alarm', 'reminder'], since);
-      queue('recovery', TEXT.recovery(since, t), since);
+      queue('recovery', since);
     }
     doc.phase = 'ok';
     doc.failStreak = 0;
@@ -133,12 +141,12 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
       doc.phase = 'down';
       doc.remindersSent = 0;
       month(monthKey(doc.firstFailureAt)).episodes += 1;
-      queue('alarm', TEXT.alarm(doc.firstFailureAt, t, run.last), doc.firstFailureAt);
+      queue('alarm', doc.firstFailureAt, { health: run.last.health.code, state: run.last.state.code });
     } else {
       const due = Math.floor((t - doc.firstFailureAt) / REMINDER_EVERY);
       if (due > doc.remindersSent) {
         dropUnsent(['reminder'], doc.firstFailureAt);
-        queue('reminder', TEXT.reminder(doc.firstFailureAt, t), doc.firstFailureAt);
+        queue('reminder', doc.firstFailureAt);
         doc.remindersSent = due;
       }
     }
@@ -151,7 +159,7 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
     const previous = doc.months[key];
     if (previous && !previous.reported) {
       previous.reported = true;
-      queue('monthly', TEXT.monthly(key, previous.episodes, doc.phase === 'down'));
+      queue('monthly', null, { month: key, episodes: previous.episodes });
     }
   }
 
@@ -160,7 +168,7 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
   doc.outbox = doc.outbox.filter(m => t - m.createdAt <= OUTBOX_TTL).slice(-OUTBOX_LIMIT);
   for (const key of Object.keys(doc.months).sort().slice(0, -MONTHS_KEPT)) delete doc.months[key];
 
-  return { doc, outbox: publicOutbox(doc), duplicate: false, summary: summarize(doc, false) };
+  return { doc, outbox: render(doc, t, prefix), duplicate: false, summary: summarize(doc, false) };
 }
 
 // Record delivery results: [{ id, ok, permanent?, code? }]. Delivered messages leave the queue;
