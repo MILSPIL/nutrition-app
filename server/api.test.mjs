@@ -119,3 +119,17 @@ test('personal runtime routes both verified allowlisted UIDs and refuses foreign
  const denied=await fetch(url+'/meal-api/trainer/data-session',{method:'PUT',headers:{Origin:'https://ntzg.pp.ua',Authorization:`Bearer ${jwt({sub:'foreign'})}`,'Content-Type':'application/json'},body:'invalid'});
  assert.equal(denied.status,403);assert.deepEqual(seen,['pilot','wife']);assert.equal(state.calls,0);assert.equal(state.reserved,0);
 });
+
+// workers/uptime probes exactly these two routes from outside. Its "trainer is alive" verdict rests on
+// this contract; change the order of the checks in api.mjs and the watchdog starts raising false alarms.
+test('uptime watchdog contract: tokenless trainer state is refused with JSON 401, health needs no origin',async t=>{
+ const seen=[],trainer={accepts:()=>true,handle:async uid=>{seen.push(uid);return Response.json({});},close:async()=>{}};
+ const {url}=await fixture(t,{trainer,env:{TRAINER_ENABLED:'true',ALLOWED_UIDS:'pilot'}});
+ const probe=await fetch(url+'/meal-api/trainer/state?t=1',{headers:{Origin:'https://ntzg.pp.ua'},redirect:'manual'});
+ assert.equal(probe.status,401);assert.deepEqual(await probe.json(),{error:'unauthorized'});
+ const bare=await fetch(url+'/meal-api/trainer/state?t=1',{redirect:'manual'});
+ assert.equal(bare.status,403);assert.deepEqual(await bare.json(),{error:'origin_forbidden'});
+ const health=await fetch(url+'/meal-api/health?t=1',{redirect:'manual'});
+ assert.equal(health.status,200);assert.equal((await health.json()).ok,true);
+ assert.deepEqual(seen,[]);
+});
