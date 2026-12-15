@@ -20,7 +20,7 @@ jobs:
     # approved host profile. Same Ubuntu22 host/Ubuntu24 payload as existing CI.
     # Actual target AppArmor remains a B1 host gate; no runner policy is weakened.
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,7 +29,7 @@ jobs:
       - name: Test internal lifecycle and free STT ledger
         run: node --test server/trainer/systemd-process.test.mjs server/trainer/personal-process.test.mjs server/free-stt-ledger.test.mjs
       - name: Test coalesced Unix ACK and setup
-        run: PYTHONPATH=server/trainer python3 -m unittest hermes_service_guardian_test
+        run: PYTHONPATH=server/trainer python3 -m unittest hermes_service_guardian_test hermes_notify_helper_test
       - name: Prove real systemd cgroup namespaces and watchdogs
         run: node scripts/hermes-personal-systemd-ci.mjs
       - uses: actions/upload-artifact@v4
