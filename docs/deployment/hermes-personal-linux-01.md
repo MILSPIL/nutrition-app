@@ -29,7 +29,7 @@
 3. Launcher повертає повний transport object до асинхронного connect. Remote lifecycle має явну ознаку: відсутній child.pid не означає notStarted. Після початку activation не допускається синхронний throw, який приховає live unit.
 4. EOF/ACK/wrapper exit не є proof. Guardian сигналізує власному child через pidfd або утримує unreaped child identity до завершення сигналізації. Numeric PID/group без identity не використовується для пізнього kill.
 5. Node дозволяє replacement/release тільки після перевіреного populated=0 всього зафіксованого піддерева. ENOENT без попередньої identity не є proof. Втрата attestation/drain лишає quarantine, новий turn не починається.
-6. Unit має KillMode=control-group, Restart=no й обмежений stop timeout. Independent PID1 watchdog контролює guardian; його власний EOF watcher не покриває SIGSTOP guardian.
+6. Unit має KillMode=control-group, обмежений stop timeout і з TRAINER-UPTIME Е2 `Restart=always` з паузою 10 с (раніше `Restart=no`; причина в `hermes-personal-v3-01.md`). Помічник серцебиття ігнорує SIGTERM і завершується на EOF, тож штатна зупинка дає код 0, а не 1. Independent PID1 watchdog контролює guardian; його власний EOF watcher не покриває SIGSTOP guardian.
 7. STDIN/STDOUT явно socket/raw IPC; stderr trusted discard. Native stdout redirect у stderr не повинен потрапити в protocol чи публічний journal.
 
 ## Watchdog, media і seccomp

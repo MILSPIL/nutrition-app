@@ -34,7 +34,7 @@ try{
  attempted=true;await run(['run','--detach','--name',name,'--platform='+platform,'--privileged','--cgroupns=private','--network=none','--cpus=2','--memory=2g','--memory-swap=2g','--tmpfs','/run','--tmpfs','/run/lock',tag]);
  const config=JSON.parse(await run(['inspect',name]))[0];
  if(config.HostConfig.Binds?.length||config.HostConfig.PortBindings&&Object.keys(config.HostConfig.PortBindings).length||config.HostConfig.NetworkMode!=='none'||config.HostConfig.NanoCpus!==2e9||config.HostConfig.Memory!==2147483648||config.HostConfig.MemorySwap!==2147483648)throw Error('container_isolation_invalid');
- result=JSON.parse(await run(['exec',name,'/usr/bin/python3','scripts/hermes-personal-systemd-ci.py']));
+ result=JSON.parse((await run(['exec',name,'/usr/bin/python3','scripts/hermes-personal-systemd-ci.py'],600000)).split('\n').at(-1));
  if(result.passed!==true)throw Error('systemd_canary_not_passed');
  // Export only the public library that this exact container just exercised.
  const library=Buffer.from(await run(['exec',name,'/usr/bin/base64','-w0','/opt/scisense/personal/adapters/worker-lock.so']),'base64');

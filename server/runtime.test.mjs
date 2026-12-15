@@ -14,7 +14,7 @@ test('Activation v2 binds existing budget, new configuration, UID/release and se
  assert.throws(()=>validateActivation(active,receipt,unapproved));
 });
 test('Disabled server starts without credentials, budget, weights or external inference',async()=>{
- const runtime=await createServerRuntime({...manifest,port:18787},{proposal:pending,fetcher:async()=>{throw Error('No network');}});try{await runtime.listen();const health=await fetch('http://127.0.0.1:18787/meal-api/health');assert.deepEqual(await health.json(),{ok:true,inferenceEnabled:false});const inference=await fetch('http://127.0.0.1:18787/meal-api/analyze',{method:'POST',headers:{Origin:manifest.origin},body:'{}'});assert.equal(inference.status,401);}finally{await runtime.close();}
+ const runtime=await createServerRuntime({...manifest,port:18787},{proposal:pending,fetcher:async()=>{throw Error('No network');}});try{await runtime.listen();const health=await fetch('http://127.0.0.1:18787/meal-api/health');const body=await health.json();assert.match(body.startedAt,/Z$/);assert.deepEqual({...body,startedAt:undefined},{ok:true,inferenceEnabled:false,startedAt:undefined});const inference=await fetch('http://127.0.0.1:18787/meal-api/analyze',{method:'POST',headers:{Origin:manifest.origin},body:'{}'});assert.equal(inference.status,401);}finally{await runtime.close();}
 });
 test('Runtime passes the single concurrency slot to the HTTP server',async()=>{
  let options;const runtime=await createServerRuntime(manifest,{proposal:pending,createApi:value=>{options=value;return {close:async()=>{}};}});await runtime.close();assert.equal(options.maxConcurrent,1);assert.equal(options.env.LIVE_ENABLED,'false');

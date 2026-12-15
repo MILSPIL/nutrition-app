@@ -6,7 +6,12 @@ import { createSystemdProcess, captureServiceCgroup } from '../server/trainer/sy
 import { startSystemdWatchdog } from '../server/trainer/systemd-watchdog.mjs';
 const {scenario,brokerGid}=JSON.parse(readFileSync('/etc/scisense/personal/scenario.json'));
 const mark=value=>{writeFileSync('/var/lib/scisense/stage.tmp',JSON.stringify(value),{mode:0o600});renameSync('/var/lib/scisense/stage.tmp','/var/lib/scisense/stage.json');};
-const watchdog=startSystemdWatchdog();watchdog.ready();
+// Stage 2 scenarios: a start that never reports ready (once), and a crash exit with code 70 on request.
+const once=name=>{const marker='/var/lib/scisense/once-'+name;if(existsSync(marker))return false;writeFileSync(marker,'1',{mode:0o600});return true;};
+const watchdog=startSystemdWatchdog();
+if(scenario==='restart-timeout'&&once('timeout'))await new Promise(()=>{});
+watchdog.ready();
+if(scenario==='exit-70'){const poll=setInterval(()=>{if(existsSync('/var/lib/scisense/exit-70-now')&&once('exit70'))process.exit(70);},200);poll.unref();}
 let clients=[], phase='start';
 try {
   for(const role of scenario==='happy'?['y','w','payer']:['y']){

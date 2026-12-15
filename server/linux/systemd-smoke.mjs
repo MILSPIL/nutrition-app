@@ -67,7 +67,8 @@ try{
  start();await ready(false);ctl('stop',unit);steps.push('reimport refused; staged credentials do not activate the base unit');
  Object.assign(manifest,{liveEnabled:true,allowedUids:['synthetic-unit-user']});writeFileSync(path.join(root,'server/deployment.json'),JSON.stringify(manifest));
  mkdirSync('/etc/scisense',{mode:0o755});writeFileSync('/etc/scisense/activation.json',JSON.stringify({...receipt,active:true,approvedReleases:[manifest.releaseId],allowedUids:manifest.allowedUids,pricingConfirmedAt:stamp,sttApprovedAt:stamp}),{mode:0o640});chownSync('/etc/scisense/activation.json',0,10001);
- start();await refused(1);steps.push('live without credential drop-in refused');
+ // 71 = EXIT_START_REFUSED (server/main-core.mjs, TRAINER-UPTIME stage 2); before that a refusal exited 1.
+ start();await refused(71);steps.push('live without credential drop-in refused');
  mkdirSync('/etc/systemd/system/scisense-api.service.d');copyFileSync(path.join(root,'deploy/scisense-api.live.conf'),'/etc/systemd/system/scisense-api.service.d/50-live.conf');ctl('daemon-reload');
  rmSync('/etc/credstore.encrypted/scisense-anthropic');start();await refused(243);steps.push('live drop-in with one credential refused by systemd');
  writeFileSync('/etc/credstore.encrypted/scisense-anthropic','corrupt');start();await refused(243);steps.push('corrupt encrypted credential refused by systemd');rmSync('/etc/credstore.encrypted/scisense-anthropic');

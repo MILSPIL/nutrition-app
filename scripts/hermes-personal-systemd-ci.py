@@ -63,6 +63,98 @@ def kill_owned(pid, signum):
         os.close(descriptor)
 
 
+
+def main_pid():
+    return int(ctl('show', 'scisense-api.service', '-p', 'MainPID', '--value'))
+
+
+def n_restarts():
+    return int(ctl('show', 'scisense-api.service', '-p', 'NRestarts', '--value'))
+
+
+def fresh_start(scenario):
+    """Stop, clear markers and counters, start one scenario from zero restarts."""
+    ctl('stop', 'scisense-api.service', check=False); wait_for(empty_all, 35)
+    Path('/var/lib/scisense/stage.json').unlink(missing_ok=True)
+    for marker in [*Path('/var/lib/scisense').glob('once-*'), Path('/var/lib/scisense/exit-70-now')]:
+        marker.unlink(missing_ok=True)
+    (root/'scenario.json').write_text(json.dumps({'scenario': scenario, 'brokerGid': 10005}))
+    ctl('reset-failed', check=False)
+
+
+def wait_ready(seconds=40):
+    return wait_for(lambda: stage() if stage().get('stage') in ('ready', 'failed') else None, seconds)
+
+
+def kill_and_wait_restart(expected_restarts, signum=signal.SIGKILL):
+    """Stage 2 (K11, K12): kill the API process; systemd must start a new one after RestartSec."""
+    old = main_pid(); assert old > 0, 'no_main_pid'
+    Path('/var/lib/scisense/stage.json').unlink(missing_ok=True)
+    killed = time.monotonic(); kill_owned(old, signum)
+    new = wait_for(lambda: (lambda pid: pid if pid not in (0, old) else None)(main_pid()), 40)
+    pause = time.monotonic() - killed
+    ready = wait_ready(40); assert ready.get('passed') is True, ready
+    restarts = n_restarts(); assert restarts == expected_restarts, ('n_restarts', restarts, expected_restarts)
+    return {'oldPid': old, 'newPid': new, 'pauseSeconds': round(pause, 1), 'nRestarts': restarts}
+
+
+def restart_scenarios():
+    """Stage 2 scenarios. Each one is recorded separately so that one run shows every failure."""
+    results, failures = {}, {}
+    def scenario(name, fn):
+        try:
+            fresh_start(name); results[name] = fn()
+        except Exception as error:  # recorded, then raised once at the end
+            failures[name] = (type(error).__name__ + ':' + str(error))[-400:]
+    def restart_kill():
+        ctl('start', 'scisense-api.service'); ready = wait_ready(); assert ready.get('passed') is True, ready
+        wait_for(active_native)
+        return kill_and_wait_restart(1)
+    def restart_repeat():
+        ctl('start', 'scisense-api.service'); ready = wait_ready(); assert ready.get('passed') is True, ready
+        rounds = [kill_and_wait_restart(index) for index in range(1, 5)]
+        for item in rounds:
+            assert 8 <= item['pauseSeconds'] <= 20, ('pause', item)
+        return rounds
+    def watchdog_20():
+        ctl('start', 'scisense-api.service'); ready = wait_ready(); assert ready.get('passed') is True, ready
+        first = main_pid(); kill_owned(first, signal.SIGSTOP); time.sleep(5); kill_owned(first, signal.SIGCONT)
+        time.sleep(1); assert main_pid() == first and n_restarts() == 0, ('short_pause_killed', main_pid(), n_restarts())
+        Path('/var/lib/scisense/stage.json').unlink(missing_ok=True)
+        kill_owned(first, signal.SIGSTOP)
+        new = wait_for(lambda: (lambda pid: pid if pid not in (0, first) else None)(main_pid()), 45)
+        ready = wait_ready(40); assert ready.get('passed') is True, ready
+        assert n_restarts() == 1, ('n_restarts', n_restarts())
+        return {'samePidAfter5s': True, 'newPidAfterLongPause': new != first}
+    def restart_timeout():
+        # The failure that took the live trainer down twice: a start that overruns its limit.
+        dropin = Path('/etc/systemd/system/scisense-api.service.d/95-ci-timeout.conf')
+        dropin.write_text('[Service]\nTimeoutStartSec=3s\n'); ctl('daemon-reload')
+        try:
+            ctl('start', '--no-block', 'scisense-api.service')
+            ready = wait_ready(40); assert ready.get('passed') is True, ready
+            restarts = n_restarts(); assert restarts == 1, ('n_restarts', restarts)
+            timed_out = subprocess.run(['journalctl', '--no-pager', '-o', 'cat', '-u', 'scisense-api.service', '-n', '40'],
+                                       text=True, capture_output=True, timeout=5).stdout
+            assert 'start operation timed out' in timed_out, 'no_start_timeout_seen'
+            return {'nRestarts': restarts, 'startTimedOutThenRecovered': True}
+        finally:
+            dropin.unlink(missing_ok=True); ctl('daemon-reload')
+    def exit_70():
+        ctl('start', 'scisense-api.service'); ready = wait_ready(); assert ready.get('passed') is True, ready
+        old = main_pid(); Path('/var/lib/scisense/stage.json').unlink(missing_ok=True)
+        (Path('/var/lib/scisense/exit-70-now')).write_text('1')
+        new = wait_for(lambda: (lambda pid: pid if pid not in (0, old) else None)(main_pid()), 40)
+        ready = wait_ready(40); assert ready.get('passed') is True, ready
+        journal = subprocess.run(['journalctl', '--no-pager', '-o', 'cat', '-u', 'scisense-api.service', '-n', '40'],
+                                 text=True, capture_output=True, timeout=5).stdout
+        assert 'status=70' in journal, 'exit_code_70_not_seen'
+        return {'nRestarts': n_restarts(), 'exitCode70Seen': True, 'newPid': new != old}
+    for name, fn in [('restart-kill', restart_kill), ('restart-repeat', restart_repeat), ('watchdog-20', watchdog_20),
+                     ('restart-timeout', restart_timeout), ('exit-70', exit_70)]:
+        scenario(name, fn)
+    return results, failures
+
 root = Path('/etc/scisense/personal')
 root.mkdir(parents=True, exist_ok=True)
 broker = Path('/run/scisense-broker'); broker.mkdir(mode=0o710, exist_ok=True); os.chown(broker, 0, 10005); broker.chmod(0o710)
@@ -105,7 +197,7 @@ try:
     assert (slice_dir/'memory.max').read_text().strip()=='2147483648'
     assert (slice_dir/'memory.swap.max').read_text().strip()=='0'
     for scenario in ['happy','wrapper-kill','guardian-kill','guardian-stop','node-kill','node-stop','backpressure']:
-        ctl('stop','scisense-api.service',check=False);wait_for(empty_all)
+        ctl('stop','scisense-api.service',check=False);wait_for(empty_all,35)
         Path('/var/lib/scisense/stage.json').unlink(missing_ok=True)
         (root/'scenario.json').write_text(json.dumps({'scenario':scenario,'brokerGid':10005}))
         ctl('reset-failed',check=False);ctl('start','scisense-api.service')
@@ -130,16 +222,22 @@ try:
                     time.sleep(0.05)
                 node=int(ctl('show','scisense-api.service','-p','MainPID','--value'))
                 kill_owned(node,signal.SIGSTOP if scenario=='node-stop' else signal.SIGKILL)
-            wait_for(empty_all)
+            # Stage 2 (K15): WatchdogSec=20s, so a paused API is killed after 20 s, not 2 s.
+            # Under Restart=always the drained roles come back 10 s later; this checks the drain.
+            wait_for(empty_all,35)
             if scenario.startswith('guardian-') or scenario=='wrapper-kill':
                 result=wait_for(lambda: stage() if stage().get('stage') in ('drained','failed') else None)
                 assert result.get('passed') is True,result
         proof.append(scenario)
+    restart_results, restart_failures = restart_scenarios()
+    if restart_failures:
+        print(json.dumps({'restartFailures': restart_failures, 'restartResults': restart_results}))
+        raise RuntimeError('restart_scenarios_failed:' + ','.join(sorted(restart_failures)))
     events=dict(line.split() for line in (slice_dir/'memory.events').read_text().splitlines())
     assert events['oom_kill']=='0' and events['oom']=='0'
     print(json.dumps({'passed':True,'actualSystemd':True,'aggregateCpu':2,'memoryBytes':2147483648,'swapBytes':0,
                       'defaultRootBrokerSocket0660':True,'nativeUidSeparation':True,'oldThreadSeccomp':True,'kernelTimer':True,
-                      'rawTtlIdle':True,'physicalDrainCases':proof,'oomEvents':int(events['oom']),'oomKills':int(events['oom_kill']),'oomGroupKills':int(events['oom_group_kill']) if 'oom_group_kill' in events else None,'realApiRequests':0}))
+                      'rawTtlIdle':True,'physicalDrainCases':proof,'oomEvents':int(events['oom']),'oomKills':int(events['oom_kill']),'oomGroupKills':int(events['oom_group_kill']) if 'oom_group_kill' in events else None,'realApiRequests':0,'restartScenarios':restart_results}))
 except Exception:
     print(json.dumps({'clientStage':stage()}))
     result = subprocess.run(['journalctl','--no-pager','-o','cat','-n','30','-u','scisense-y@*','-u','scisense-w@*','-u','scisense-payer@*'],text=True,capture_output=True,timeout=3)

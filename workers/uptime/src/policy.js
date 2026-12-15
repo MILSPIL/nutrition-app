@@ -7,6 +7,16 @@ const REMINDER_EVERY = 6 * HOUR;
 const OUTBOX_TTL = 24 * HOUR;
 const OUTBOX_LIMIT = 5;
 const MONTHS_KEPT = 13;
+// Stage 2: the server's nightly unattended-upgrades run starts at 03:00 UTC and needrestart restarts
+// the trainer within seconds (9.12, 10.12, 13.12.2026). A restart whose process started in this window,
+// after a run that was fine, is expected and stays quiet. UTC, as the server's timer.
+const NIGHT_FROM = 2 * 60 + 55; // 02:55 UTC, minutes of the day
+const NIGHT_TO = 3 * 60 + 30;   // 03:30 UTC, exclusive
+const inNightWindow = t => {
+  const d = new Date(t);
+  const minute = d.getUTCHours() * 60 + d.getUTCMinutes();
+  return minute >= NIGHT_FROM && minute < NIGHT_TO;
+};
 const MONTH_NAMES = [
   'січень', 'лютий', 'березень', 'квітень', 'травень', 'червень',
   'липень', 'серпень', 'вересень', 'жовтень', 'листопад', 'грудень',
@@ -23,6 +33,7 @@ export function emptyDoc() {
     installedAt: 0,
     lastStartedAt: null,       // stage 2: process start time reported by the API
     lastRestartNoticeAt: null, // stage 2
+    restartsUnreported: 0,     // stage 2: restarts held back by the hourly limit
     months: {},                // 'YYYY-MM' in Kyiv time -> counters
     outbox: [],                // undelivered messages, oldest first
     nextId: 1,
@@ -38,6 +49,14 @@ function kyiv(t) {
   const parts = {};
   for (const { type, value } of formatter.formatToParts(new Date(t))) if (type !== 'literal') parts[type] = value;
   return parts;
+}
+
+// 1 раз, 2-4 рази, 5+ разів (11-14 разів).
+function times(n) {
+  const d = n % 10, dd = n % 100;
+  if (d === 1 && dd !== 11) return 'раз';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'рази';
+  return 'разів';
 }
 
 const monthKey = t => { const p = kyiv(t); return `${p.year}-${p.month}`; };
@@ -74,6 +93,9 @@ const TEXT = {
   recovery: (m, now) =>
     `Тренер SciSense знову працює. Не відповідав з ${stamp(m.episode, now)} до ${stamp(m.createdAt, now)}`
     + ` (${duration(m.createdAt - m.episode)}).`,
+  restart: (m, now) => (m.data.count > 1
+    ? `Тренер SciSense перезапускався ${m.data.count} ${times(m.data.count)} після попереднього повідомлення, востаннє о ${stamp(m.data.at, now)}, і працює.`
+    : `Тренер SciSense перезапускався о ${stamp(m.data.at, now)} і працює.`),
   monthly: (m, now, phase) =>
     `Сторож тренера працює. За ${MONTH_NAMES[Number(m.data.month.slice(5)) - 1]} збоїв: ${m.data.episodes}.`
     + (phase === 'down' ? ' Зараз тренер не відповідає.' : ''),
@@ -94,6 +116,10 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
     return { doc: current, outbox: [], duplicate: true, summary: summarize(current, true) };
   }
   const doc = structuredClone(current);
+  // A document saved by stage 1 has no stage 2 fields: undefined would never equal null.
+  doc.lastStartedAt ??= null;
+  doc.lastRestartNoticeAt ??= null;
+  doc.restartsUnreported ??= 0;
   // A queue entry keeps facts, not a finished text: `episode` is the first failure of its outage,
   // `data` whatever else the text needs (see TEXT).
   const queue = (kind, episode = null, data = null) => {
@@ -116,10 +142,12 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
   // 3. Counters of the current Kyiv month.
   const thisMonth = monthKey(t);
   const counters = month(thisMonth);
+  counters.restarts ??= 0; // a month opened by stage 1
   if (doc.lastRunAt && t - doc.lastRunAt > GAP) counters.gaps += 1;
   counters.runs += 1;
   if (!run.ok) counters.failedRuns += 1;
 
+  const priorPhase = doc.phase;
   if (run.ok) {
     // 4. Recovery replaces whatever of this episode was not delivered yet.
     if (doc.phase === 'down') {
@@ -150,6 +178,27 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
         doc.remindersSent = due;
       }
     }
+  }
+
+  // 5a. Stage 2: a new process start time means the trainer restarted. The first value only is
+  // remembered; an outage already told by `recovery` gets no second message; the nightly window
+  // after a fine run is quiet and does not use up the hourly limit.
+  const startedAt = run.ok && Number.isFinite(run.startedAt) ? run.startedAt : null;
+  if (startedAt !== null) {
+    if (doc.lastStartedAt !== null && startedAt !== doc.lastStartedAt) {
+      counters.restarts += 1;
+      const quiet = priorPhase === 'ok' && inNightWindow(startedAt);
+      const hourly = doc.lastRestartNoticeAt === null || t - doc.lastRestartNoticeAt >= HOUR;
+      if (priorPhase !== 'down' && !quiet) {
+        doc.restartsUnreported += 1;
+        if (hourly) {
+          queue('restart', null, { at: startedAt, count: doc.restartsUnreported });
+          doc.lastRestartNoticeAt = t;
+          doc.restartsUnreported = 0;
+        }
+      }
+    }
+    doc.lastStartedAt = startedAt;
   }
 
   // 6. Once a month, from 10:00 Kyiv time on the 1st: a sign of life with last month's episodes.

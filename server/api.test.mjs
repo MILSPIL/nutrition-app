@@ -133,3 +133,17 @@ test('uptime watchdog contract: tokenless trainer state is refused with JSON 401
  assert.equal(health.status,200);assert.equal((await health.json()).ok,true);
  assert.deepEqual(seen,[]);
 });
+
+// Stage 2 (K17): the watchdog tells a restart by a changed start time. The value is the process start,
+// constant for the life of the process, ISO in UTC, and carries nothing else.
+test('K17 health reports the process start time, constant across requests',async t=>{
+ const {url}=await fixture(t);
+ const read=async()=>(await (await fetch(url+'/meal-api/health?t=2',{redirect:'manual'})).json());
+ const first=await read(),second=await read();
+ assert.match(first.startedAt,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+ assert.equal(first.startedAt,second.startedAt);
+ assert.equal(first.startedAt,new Date(Math.round(performance.timeOrigin)).toISOString());
+ assert.deepEqual(Object.keys(first).sort(),['inferenceEnabled','ok','startedAt']);
+ const pinned=await fixture(t,{startedAt:Date.UTC(2026,11,15,10,16,40)});
+ assert.equal((await (await fetch(pinned.url+'/meal-api/health')).json()).startedAt,'2026-12-15T10:16:40.000Z');
+});

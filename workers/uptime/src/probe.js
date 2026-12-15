@@ -15,9 +15,17 @@ async function readJson(response) {
 const label = (response, body) => `HTTP ${response.status}${body === undefined ? ', не JSON' : ''}`;
 
 // GET /meal-api/health: alive means 200 with JSON { ok: true }.
+// Stage 2: `startedAt` (process start, ISO UTC) is kept as epoch ms only when it is a full ISO time.
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+const startedAtOf = value => (typeof value === 'string' && ISO.test(value) && Number.isFinite(Date.parse(value))
+  ? Date.parse(value) : null);
+
 export async function classifyHealth(response) {
   const body = await readJson(response);
-  if (response.status === 200 && body?.ok === true) return { ...OK };
+  if (response.status === 200 && body?.ok === true) {
+    const startedAt = startedAtOf(body.startedAt);
+    return startedAt === null ? { ...OK } : { ...OK, startedAt };
+  }
   if (response.status === 200 && body !== undefined) return failed('ok:false');
   return failed(label(response, body));
 }
@@ -74,5 +82,6 @@ export async function runCheck({
     attempts.push(await attempt(options));
   }
   const last = attempts.at(-1);
-  return { ok: alive(last), attempts, last };
+  const ok = alive(last);
+  return { ok, attempts, last, startedAt: ok ? (last.health.startedAt ?? null) : null };
 }

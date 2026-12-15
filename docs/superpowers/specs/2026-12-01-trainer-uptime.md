@@ -40,7 +40,7 @@
 
 Сервер:
 
-- `onFatal` після закриття завершує процес кодом 70; відмова старту (`server_start_refused`) кодом 71. Якщо закриття не вклалось у 5 с, процес завершується тим самим кодом примусово. Тоді systemd сам пише в журнал `status=70` або `status=71`, і причину видно без логування даних. Вбивство сторожем лишається `Result=watchdog`.
+- `onFatal` після закриття завершує процес кодом 70; відмова старту (`server_start_refused`) кодом 71. Кожен кінець має межу 4 с (менше за `TimeoutStopSec=5s`): закриття не вклалось, і процес завершується тим самим кодом примусово. Штатна зупинка (SIGTERM) дає 0, а якщо закриття впало або не вклалось, то 1; зупинка під час старту завершує процес одразу з 0, як до Е2 (уточнення після рев'ю Fable 15.12; план крок 2 спершу цього не міняв). Неперехоплена помилка Node дає 70, а не 1. Тоді systemd сам пише в журнал `status=70` або `status=71`, і причину видно без логування даних. Вбивство сторожем лишається `Result=watchdog`.
 - `/meal-api/health` додає поле `startedAt` (час старту процесу, ISO, UTC). Секретів у ньому немає.
 
 Свідома відмова від старого рішення «`Restart=no` не приховує збій» (`docs/deployment/hermes-personal-v3-01.md:19`, `hermes-personal-linux-01.md:32`): внутрішня несправність тимчасових файлів живе лише в памʼяті (`personal-ephemeral.mjs:7,27`), перезапуск її знімає. Збій тепер видно через код виходу в журналі і через сповіщення «тренер перезапускався» (S2), а не через простій.
@@ -72,7 +72,7 @@ Cloudflare Worker `scisense-uptime` в акаунті зони `ntzg.pp.ua`, Cro
 
 ### Стан у Durable Object (повний перелік)
 
-- Верхній рівень: `v`, `lastRunAt`, `phase` (`ok`, `suspect`, `down`), `failStreak`, `firstFailureAt`, `remindersSent`, `installedAt`, `lastStartedAt`, `lastRestartNoticeAt` (останні два заповнює Е2), `nextId`.
+- Верхній рівень: `v`, `lastRunAt`, `phase` (`ok`, `suspect`, `down`), `failStreak`, `firstFailureAt`, `remindersSent`, `installedAt`, `lastStartedAt`, `lastRestartNoticeAt`, `restartsUnreported` (останні три заповнює Е2; документ етапу 1 без них доповнюється при першому прогоні), `nextId`.
 - `months`, запис на місяць за Києвом (ключ `РРРР-ММ`, зберігаються останні 13): `runs`, `failedRuns`, `episodes`, `gaps`, `restarts` (Е2), `reported`.
 - `outbox`: `id`, `kind` (`install`, `alarm`, `reminder`, `recovery`, `restart`, `monthly`), `episode` (час першої невдачі епізоду або порожньо), `data` (факти для тексту: в `alarm` класи двох запитів, у `monthly` місяць і кількість збоїв; в інших порожньо), `createdAt`, `attempts`, `lastCode`. Готовий текст у стані не зберігається: він складається щоразу, коли черга видається на надсилання.
 
@@ -115,7 +115,7 @@ Cloudflare Worker `scisense-uptime` в акаунті зони `ntzg.pp.ua`, Cro
 - Межі на часті пари «не відповідає / знову працює» немає: кожен епізод із двох невдалих запусків поспіль дає свою пару.
 - Можливий дубль: якщо Worker обірвався після відповіді Telegram і до `ack`, повідомлення піде ще раз наступним запуском. Так само, якщо таймаут 10 с спрацював уже після того, як Telegram прийняв повідомлення. Після `ack` не перевідправляється.
 
-Правила Е2 для `restart` (записані зараз, щоб стан не переробляти): перша поява `startedAt` і зміна `startedAt` у запуску, який дає `recovery`, записуються без повідомлення; `restart` ставиться лише у фазі `ok` і не частіше 1 на годину; `restarts` місяця рахує всі зміни.
+Правила Е2 для `restart` (записані зараз, щоб стан не переробляти): перша поява `startedAt` і зміна `startedAt` у запуску, який дає `recovery`, записуються без повідомлення; `restart` ставиться лише у фазі `ok` і не частіше 1 на годину; `restarts` місяця рахує всі зміни. Рішення Юрія 15.12 (Б): перезапуск, у якого `startedAt` між 02:55 і 03:30 UTC, а попередній запуск був `ok`, тихий і не зсуває годинну межу; тривога «не відповідає» у вікні приходить як завжди, перехід `suspect → ok` з новим `startedAt` дає повідомлення і вночі. Перезапуски, приховані годинною межею, лічить `restartsUnreported` і називає числом наступне повідомлення `restart`. Документ етапу 1 без полів Е2 доповнюється при першому прогоні.
 
 ### Бот і секрети
 
@@ -202,11 +202,11 @@ K10 доводить те, чого не доводять тести: розго
 | K13 | Пауза процесу 5 с: той самий `MainPID`. Пауза 25 с: новий `MainPID`, `NRestarts` +1 | сценарій `watchdog-20`, `SIGSTOP`/`SIGCONT`, очікування до 40 с | впаде: вбиває на 2 с і не піднімає |
 | K14 | Аварія (`onFatal`): `ExecMainStatus=70`, служба перезапускається. Відмова старту: `ExecMainStatus=71` | тест `server/main` з підставним середовищем + сценарій systemd | впаде: коду 70 немає |
 | K15 | Старі сценарії `node-stop`, `node-kill` зелені з новим юнітом (їхні очікування оновлено під перезапуск) | той самий workflow | інваріант; доказ здатності впасти: прогін на незміненому сценарії з новим юнітом |
-| K16 | Падіння посеред ходу: після повторного відкриття сховища хід `unknown`, таймер знімає його, новий хід приймається | новий тест у `server/trainer/gateway-core.test.mjs` | має пройти одразу (поведінка 1.9.10); доказ здатності впасти: вимкнути `settleStalled` |
+| K16 | Падіння посеред ходу: після повторного відкриття сховища хід `unknown`, таймер знімає його, новий хід приймається | новий тест у `server/trainer/personal-gateway.test.mjs` (таймер `settleStalled` є лише там) | має пройти одразу (поведінка 1.9.10); доказ здатності впасти: вимкнути `settleStalled` |
 | K17 | `/meal-api/health` має `startedAt`; Worker на зміну `startedAt` без тривоги шле 1 повідомлення, не частіше 1 на годину | `server/api.test.mjs`, `workers/uptime/test/` | впаде |
 | K18 | Живе: `systemctl show scisense-api -p Restart,WatchdogUSec,RestartUSec,TimeoutStartUSec`; через 60 с після старту `NRestarts=0` і той самий `MainPID`; контрольний `kill -9` у вікні публікації, `active` за 30 с з новим `MainPID`; кількість ходів, чернеток і записів їжі на кожен обліковий запис до і після однакова | оператор публікації, квитанція | після публікації Е2 |
 
-K11-K15 запускаються лише в GitHub: `gh workflow run hermes-personal-linux.yml --ref claude/trainer-uptime` (локально не можна: сценарій вимагає x86_64, цей Mac arm64). Номери прогонів вписуються сюди.
+K11-K15 запускаються лише в GitHub: `gh workflow run hermes-personal-linux.yml --ref claude/trainer-uptime-e2` (локально не можна: сценарій вимагає x86_64, цей Mac arm64). Прогони Е2 (15.12.2026): червоні 49522438713 (помічник гине на SIGTERM), 49524927889 (старий юніт: усі 5 сценаріїв перезапуску впали), 49525443493 (K15: новий юніт, старі очікування, `wait_for(empty_all)`); зелені 49525906136 і після рев'ю Fable 49528156027.
 
 Е3:
 
@@ -239,28 +239,28 @@ K11-K15 запускаються лише в GitHub: `gh workflow run hermes-per
 
 ## Обмеження, ризики, зона ураження
 
-- Е2 і Е3: бойовий сервер, публікація лише після окремого «так», за процедурою 1.9.10 (тимчасовий доступ, бекап, квитанції, відкликання). Заміна юніта: `daemon-reload` і перезапуск API, простій до 20 с (`TimeoutStopSec=5s` + `TimeoutStartSec=15s`).
+- Е2 і Е3: бойовий сервер, публікація лише після окремого «так», за процедурою 1.9.10 (тимчасовий доступ, бекап, квитанції, відкликання). Заміна юніта: `daemon-reload` і перезапуск API, простій до 25 с (`TimeoutStopSec=5s` + старт 13-15 с; межа старту з Е2 60 с).
 - Е1: новий Worker в акаунті Cloudflare. Звірено 01.12 з документацією Cloudflare (Context7, `workers/platform/limits`, `durable-objects`): безкоштовний план дає 5 Cron Triggers на акаунт (зайнято 0), запуск за розкладом до 15 хв і 10 мс CPU (очікування `fetch` не рахується), Durable Objects лише з SQLite, 100 000 записів рядків на добу (сторож пише близько 1000). Зміни розкладу доходять до мережі Cloudflare до 15 хв, запуски в цей час можуть пропускатись. Токен `milspil-cloudflare` / `workers-deploy` читає список Workers, розклади і простори Durable Objects (200); запис перевіриться першим розгортанням. Відмова: стоп і питання Юрію.
 - Токен бота тренера лежить ще в одному місці (секрет Worker). Хто має токен, може читати повідомлення, які приходять боту. Секрет Worker зашифрований і назад не читається.
 - Сторож і бот тренера шлють у той самий чат; на роботу Hermes це не впливає (сторож лише викликає `sendMessage`).
 - Перезапуск стирає `/run/scisense`: фото ходу, який стояв у черзі, губляться, хід дає `media_reattach_required` (тепер із текстом).
 - `Requires=` на сокети: якщо зупинити сокет, API зупиниться і сам не підніметься. Побачить сторож.
-- Перевірка власника при старті (`turn-store.mjs:106-114`) може дати `trainer_in_use`, якщо PID упалого процесу зайняв інший процес. Тоді служба пробуватиме раз на 5 хв, сторож повідомить.
+- Перевірка власника при старті (`turn-store.mjs:106-114`) може дати `trainer_in_use`, якщо PID упалого процесу зайняв інший процес. Тоді служба пробуватиме кожні 10 с плюс час старту, сторож повідомить.
 - Сторож 20 с: завислий API висить до 20 с замість 2 с.
 - Ляже Cloudflare: ляже і сайт, сповіщення не буде. Приймаємо.
 
 ## Зачіпає (повний перелік)
 
 - Е1, нове: `workers/uptime/` (`src/index.js`, `src/probe.js`, `src/policy.js`, `src/telegram.js`, `test/probe.test.js`, `test/policy.test.js`, `test/telegram.test.js`, `test/runtime.test.js`, `test/helpers.js`, `wrangler.toml`, `package.json`, `package-lock.json`, `README.md`). Е1, зміни: `.github/workflows/ci.yml`, `.gitignore` (`workers/uptime/.wrangler/`), `server/api.test.mjs` (лише новий тест K8b).
-- Е2: `deploy/personal/scisense-api.service`; `server/main.mjs`, `server/api.mjs`, `server/api.test.mjs`, `server/trainer/gateway-core.test.mjs`; `scripts/hermes-personal-systemd-ci.py`, `scripts/hermes-personal-systemd-ci.mjs`, `scripts/hermes-personal-systemd-client.mjs`, `scripts/hermes-personal-native-systemd-ci.py`, `server/trainer/hermes-personal-systemd.Dockerfile`, `.github/workflows/hermes-personal-linux.yml`; `docs/deployment/hermes-personal-v3-01.md`, `docs/deployment/hermes-personal-linux-01.md`; `workers/uptime/` (перезапуски).
+- Е2: `deploy/personal/scisense-api.service`; `server/main.mjs`, нові `server/main-core.mjs` і `server/main-core.test.mjs`, `server/api.mjs`, `server/api.test.mjs`, `server/runtime.test.mjs`, `server/trainer/systemd-watchdog.mjs` і новий `systemd-watchdog.test.mjs`, `server/trainer/hermes_notify_helper.py` і новий `hermes_notify_helper_test.py`, `server/trainer/personal-gateway.test.mjs` (K16; у `gateway-core.test.mjs` немає таймера `settleStalled`), `server/linux/systemd-smoke.mjs` (відмова старту тепер 71); `scripts/hermes-personal-systemd-ci.py`, `scripts/hermes-personal-systemd-ci.mjs`, `scripts/hermes-personal-systemd-client.mjs`, `scripts/hermes-personal-native-systemd-ci.py`, `server/trainer/hermes-personal-systemd.Dockerfile`, `.github/workflows/hermes-personal-linux.yml`; `docs/deployment/hermes-personal-v3-01.md`, `docs/deployment/hermes-personal-linux-01.md`; `workers/uptime/` (перезапуски: `src/index.js`, `src/probe.js`, `src/policy.js`, новий `test/restart.test.js`, `test/runtime.test.js`). `server/trainer/hermes-personal-systemd.Dockerfile` не змінювався.
 - Е3: `src/services/trainerApi.js`, `src/services/trainerSession.js`, `src/services/voiceApi.js`, `src/components/TrainerChat.js`, їхні тести, `package.json`, `src/data/releases.js`.
 - Завжди: `PROJECT-INFO.md`, журнал.
 - Зовні: сервер `MS-WEB Server`, акаунт Cloudflare зони `ntzg.pp.ua`, бот тренера в Telegram.
 
 ## Припущення (вирішив сам; що зламається, якщо помилився)
 
-1. Причина листопадового падіння одна з двох названих у «Проблемі». Якщо третя (наприклад, служба не стартує через постійну помилку конфігурації), S1 крутитиме спроби раз на 5 хв без шкоди, а S2 повідомить.
-2. Без межі спроб краще, ніж «5 спроб і лежати»: з телефона Юрій службу підняти не може. Ціна: зламана служба стартує раз на 5 хв, доки не полагодять.
+1. Причина листопадового падіння одна з двох названих у «Проблемі». Якщо третя (наприклад, служба не стартує через постійну помилку конфігурації), S1 крутитиме спроби кожні 10 с плюс час старту (запуск ролей Hermes, без мережі і платних викликів), а S2 повідомить.
+2. Без межі спроб краще, ніж «5 спроб і лежати»: з телефона Юрій службу підняти не може. Ціна: зламана служба стартує кожні 10-70 с, доки не полагодять.
 3. Місячне повідомлення «сторож працює» Юрію не заважає. Заважає: прибрати одним рядком.
 4. Проба `/manifest.json` відрізняє «лежить тренер» від «немає мережі». Не спрацює, якщо статичний файл віддасть кеш браузера: тому `no-store` і перевірка тестом K20.
 5. Названий Юрієм чат це особистий чат Юрія з ботом тренера, і бот може писати туди першим (Юрій уже писав боту). Перевіряється скриптом звірки до розгортання.

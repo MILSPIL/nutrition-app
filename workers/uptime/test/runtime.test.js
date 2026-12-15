@@ -30,7 +30,7 @@ function world() {
         return new Response('<!doctype html><html></html>', { status: 503, headers: { 'content-type': 'text/html' } });
       }
       return url.pathname === '/meal-api/health'
-        ? Response.json({ ok: true, inferenceEnabled: true })
+        ? Response.json({ ok: true, inferenceEnabled: true, ...(w.startedAt ? { startedAt: w.startedAt } : {}) })
         : Response.json({ error: 'unauthorized' }, { status: 401 });
     }
     if (url.host === 'api.telegram.org') {
@@ -177,5 +177,23 @@ test('K5 workerd: Telegram відмовив, порядок зберігаєть
     } finally {
       await mf?.dispose();
     }
+  });
+});
+
+test('K17 workerd: новий startedAt дає «перезапускався», перший лише запамʼятовується', async () => {
+  await withDirectory(async directory => {
+    const w = world();
+    w.trainer = 'up';
+    w.startedAt = '2026-12-10T11:00:00.000Z';
+    const mf = w.start(directory);
+    try {
+      await tick(mf, T0);
+      assert.deepEqual(w.sent().length, 1); // лише «запущено»
+      w.startedAt = '2026-12-10T12:02:00.000Z';
+      await tick(mf, T0 + STEP);
+      assert.equal(w.sent()[1], 'Тренер SciSense перезапускався о 14:02 і працює.');
+      await tick(mf, T0 + 2 * STEP);
+      assert.equal(w.sent().length, 2);
+    } finally { await mf.dispose(); }
   });
 });

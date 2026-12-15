@@ -61,8 +61,14 @@ for role,uid,principal in [('y',10002,'owner'),('w',10003,'wife'),('payer',10004
          'workerLockSha256':hashlib.sha256((adapters/'worker-lock.so').read_bytes()).hexdigest()}
     (root/(role+'.json')).write_text(json.dumps(cfg));(root/(role+'.json')).chmod(0o644)
 (root/'native-fixture.json').write_text(json.dumps({'env':{'SCISENSE_FIXTURE_ROOT':'/var/lib/scisense'},'systemd':{'registry':registry,'lanes':{'owner':'y','wife':'w'}}}))
+# Stage 2: the real unit restarts after any exit. This fixture is a run-once API that must end in
+# `inactive` with code 0, so only here the synthetic drop-in turns restarts off; restarts are proven
+# by the scenarios in hermes-personal-systemd-ci.py.
+run_once=Path('/etc/systemd/system/scisense-api.service.d/95-ci-run-once.conf')
+run_once.parent.mkdir(parents=True,exist_ok=True);run_once.write_text('[Service]\nRestart=no\n')
 try:
     ctl('daemon-reload');ctl('start','scisense.slice','scisense-y.socket','scisense-w.socket','scisense-payer.socket')
+    assert ctl('show','scisense-api.service','-p','Restart','--value')=='no'
     group=Path('/sys/fs/cgroup/scisense.slice')
     cpu=(group/'cpu.max').read_text().split();assert int(cpu[0])==2*int(cpu[1])
     assert (group/'memory.max').read_text().strip()=='2147483648'
