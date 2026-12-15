@@ -32,10 +32,11 @@ import { personalQueue } from "./personal-queue.mjs";
 import { stableJSON } from "./limits.mjs";
 import { buildSnapshot } from "./snapshot.mjs";
 
-function fixture(t, { context = "synthetic", nativeState = "completed", malformedResult = false, drain, stageError, staleBeforeVerify = false, memory, authorize = async () => {}, gatewayOptions = {} } = {}) {
+// storeAt { file, key }: reopen an existing turn store, as a restarted process does (K16).
+function fixture(t, { context = "synthetic", nativeState = "completed", malformedResult = false, drain, stageError, staleBeforeVerify = false, memory, authorize = async () => {}, gatewayOptions = {}, storeAt = null } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "scisense-personal-gateway-"))); chmodSync(dir, 0o700);
   let clock = Date.parse("2026-10-24T20:59:59Z"), revision = 0, starts = 0, verifies = 0;
-  const store = openTurnStore(join(dir, "turns.sqlite"), { hmacKey: randomBytes(32), now: () => clock });
+  const store = openTurnStore(storeAt?.file ?? join(dir, "turns.sqlite"), { hmacKey: storeAt?.key ?? randomBytes(32), now: () => clock });
   const queue = personalQueue(), inputs = new Map(), snapshots = [], sessionId = randomUUID();
   const core = { enqueue(_uid, id, body) { inputs.set(id, body); },
     schedule(uid, _id, callback, { signal }) { return queue.run(uid, async signal => callback({ signal, deadline: clock + 45000,
@@ -250,6 +251,29 @@ test("1.9.10 K1: a stalled turn past its deadline is closed as no reply and a ne
   const row = f.store.get("owner", input.turnId);
   assert.equal(row.state, "failed"); assert.equal(row.error, "trainer_no_reply");
   assert.equal(calls.stop, 1); assert.equal(f.store.cleanupJobs().length, 0);
+  await f.g.handle("owner", "/turns", "POST", nextTurn(f));
+});
+
+// TRAINER-UPTIME K16: with Restart=always a crash mid-turn is followed by a new process on the same
+// store. The turn it left behind must not block the chat: unknown on reopen, closed by the timer.
+test("K16 crash mid-turn: reopened store marks the turn unknown, the timer closes it, a new turn is admitted", async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "scisense-k16-"))); chmodSync(dir, 0o700);
+  const file = join(dir, "turns.sqlite"), key = randomBytes(32), clock = Date.parse("2026-10-24T20:59:59Z");
+  const crashed = openTurnStore(file, { hmacKey: key, now: () => clock });
+  const input = { turnId: randomUUID(), text: "Вчора з’їв яблуко", targetDate: "2026-10-23", baseRevision: 0, media: [] };
+  crashed.admit("owner", crashed.conversation("owner").conversationId, input, { synthetic: true, history: [] });
+  crashed.begin("owner", input.turnId);
+  crashed.close(); // the process died here: nothing finished or cancelled the turn
+  const f = fixture(t, { storeAt: { file, key }, gatewayOptions: { unknownGraceMs: 0 } });
+  t.after(() => rmSync(dir, { recursive: true, force: true })); // after the fixture has closed the store
+  assert.equal(f.store.get("owner", input.turnId).state, "unknown");
+  await assert.rejects(f.g.handle("owner", "/turns", "POST", nextTurn(f)), /trainer_busy/);
+  const calls = { stop: 0 };
+  f.core.status = async () => ({ state: "unknown", admissionId: "synthetic-admission" });
+  f.core.cancelInput = async () => { calls.stop++; return { stopped: true }; };
+  f.tick(45001); await settleTick(f.g);
+  const row = f.store.get("owner", input.turnId);
+  assert.equal(row.state, "failed"); assert.equal(row.error, "trainer_no_reply");
   await f.g.handle("owner", "/turns", "POST", nextTurn(f));
 });
 
