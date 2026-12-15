@@ -31,7 +31,8 @@ export function readBody(req, signal, timeoutMs = 15000) {
 }
 
 // OLS owns TLS/static files. This process exposes only the API on loopback.
-export function createMealApi({ env, provider, keyResolver, deadlineMs = 65000, bodyTimeoutMs = 15000, maxConcurrent = 1, trainer = null }) {
+// startedAt (stage 2): process start, reported by health so the watchdog can tell a restart.
+export function createMealApi({ env, provider, keyResolver, deadlineMs = 65000, bodyTimeoutMs = 15000, maxConcurrent = 1, trainer = null, startedAt = Math.round(performance.timeOrigin) }) {
   if (env?.ALLOWED_ORIGINS !== 'https://ntzg.pp.ua' ||
       !/^[a-z][a-z0-9-]{4,61}[a-z0-9]$/.test(env?.FIREBASE_PROJECT || '') ||
       env.FIREBASE_PROJECT.startsWith('demo-') || !env.ALLOWED_UIDS ||
@@ -54,6 +55,7 @@ export function createMealApi({ env, provider, keyResolver, deadlineMs = 65000, 
       'X-Content-Type-Options': 'nosniff', ...headers });
     res.end(typeof data === 'string' ? data : JSON.stringify(data));
   };
+  const startedIso = new Date(startedAt).toISOString();
   const server = createServer({ requestTimeout: 15000, headersTimeout: 10000,
     keepAliveTimeout: 5000, maxHeaderSize: 20000 }, async (req, res) => {
     const reject = (status, code) => {
@@ -64,7 +66,7 @@ export function createMealApi({ env, provider, keyResolver, deadlineMs = 65000, 
     if (!req.url?.startsWith('/') || req.url.startsWith('//')) return reject(404, 'not_found');
     const route = req.url.split('?')[0];
     if (route === '/meal-api/health' && req.method === 'GET')
-      return send(res, closing ? 503 : 200, { ok: !closing, inferenceEnabled: env.LIVE_ENABLED === 'true' });
+      return send(res, closing ? 503 : 200, { ok: !closing, inferenceEnabled: env.LIVE_ENABLED === 'true', startedAt: startedIso });
     const trainerRoute=trainer && env.TRAINER_ENABLED==='true' && route.startsWith('/meal-api/trainer/');
     if (!trainerRoute && !['/meal-api/transcribe', '/meal-api/analyze'].includes(route)) return reject(404, 'not_found');
     if (!(trainerRoute ? ['GET','PUT','POST','OPTIONS'] : ['POST','OPTIONS']).includes(req.method)) return reject(405, 'method_not_allowed');
