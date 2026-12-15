@@ -87,3 +87,4 @@ workers/meal-parser/.wrangler/
 workers/uptime/.wrangler/
 .dev.vars
 .env.local
+__pycache__/
