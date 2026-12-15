@@ -46,6 +46,8 @@ AmbientCapabilities=
 KillMode=control-group
 # Stage 2: any exit, kill or timeout restarts after a fixed 10 s. `systemctl stop` does not.
 # Exit codes: 0 stop, 1 failed close, 70 crash, 71 refused start (server/main-core.mjs).
+# 71 (e.g. a broken config) also retries every 10 s without limit, on purpose: the owner cannot
+# start the service from a phone, and the uptime watchdog reports the outage.
 Restart=always
 RestartSec=10s
 StandardOutput=null

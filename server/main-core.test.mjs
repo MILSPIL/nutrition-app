@@ -86,37 +86,65 @@ test('K14 heartbeat helper lost on its own is a crash: exit 70', async () => {
   assert.deepEqual(w.exits, [70]);
 });
 
-test('SIGTERM is a normal stop: heartbeat closed first, then the runtime, exit code 0', async () => {
+test('SIGTERM is a normal stop: heartbeat closed first, then the runtime, exit 0', async () => {
   const w = world();
   await w.run();
   w.proc.emit('SIGTERM');
   // systemd signals the whole control group: the helper dies too and reports it after our stop began.
   w.onLost();
-  await tick(); await tick();
-  assert.deepEqual(w.log.slice(2), ['watchdog.close', 'runtime.close']);
-  assert.deepEqual(w.exits, []);
-  assert.equal(w.proc.exitCode, 0);
+  await tick(); await tick(); await tick();
+  assert.deepEqual(w.log.slice(2), ['watchdog.close', 'runtime.close', 'exit:0']);
 });
 
 test('SIGTERM with a failing close ends with code 1, not a crash code', async () => {
   const w = world({ close: async () => { throw Error('personal_shutdown_incomplete'); } });
   await w.run();
   w.proc.emit('SIGTERM');
-  await tick(); await tick();
-  assert.deepEqual(w.exits, []);
-  assert.equal(w.proc.exitCode, 1);
+  await tick(); await tick(); await tick();
+  assert.deepEqual(w.exits, [1]);
 });
 
-test('SIGTERM during start is honoured once the start finishes', async () => {
-  let finish;
-  const w = world({ start: (manifest, { onFatal }) => new Promise(resolve => { w.onFatal = onFatal; finish = resolve; }) });
+// Fable 15.12: TimeoutStopSec=5s, so a stop must end within the close limit, not hang until SIGKILL.
+test('SIGTERM with a hanging close exits 1 after the limit', async () => {
+  const w = world({ close: () => new Promise(() => {}) });
+  await w.run();
+  w.proc.emit('SIGTERM');
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.deepEqual(w.exits, [1]);
+});
+
+// Fable 15.12: the start takes 13-15 s and TimeoutStopSec is 5 s; waiting for it ended in SIGKILL.
+test('SIGTERM during start ends at once with 0; the start finishing or failing later changes nothing', async () => {
+  let finish, fail;
+  const w = world({ start: (manifest, { onFatal }) => new Promise((resolve, reject) => { w.onFatal = onFatal; finish = resolve; fail = reject; }) });
   const running = w.run();
   await tick();
   w.proc.emit('SIGTERM');
-  finish(w.runtime);
-  await running; await tick(); await tick();
+  await tick(); await tick(); await tick();
+  assert.deepEqual(w.exits, [0]);
+  fail(Error('closed_during_start'));
+  await running; await tick();
+  assert.deepEqual(w.exits, [0]);
   assert.ok(!w.log.includes('watchdog.ready'));
-  assert.ok(w.log.includes('runtime.close'));
-  assert.deepEqual(w.exits, []);
-  assert.equal(w.proc.exitCode, 0);
+  void finish;
+});
+
+test('K14 an uncaught error after start is a crash: exit 70', async () => {
+  const w = world();
+  await w.run();
+  w.proc.emit('uncaughtException', Error('synthetic'));
+  await tick(); await tick();
+  assert.deepEqual(w.exits, [70]);
+});
+
+test('K14 a fatal report while listening wins over the refused start that follows', async () => {
+  let failListen;
+  const w = world();
+  w.runtime.listen = () => new Promise((resolve, reject) => { failListen = reject; });
+  const running = w.run();
+  await tick(); await tick();
+  w.onFatal();
+  failListen(Error('closed'));
+  await running; await tick(); await tick();
+  assert.deepEqual(w.exits, [70]);
 });
