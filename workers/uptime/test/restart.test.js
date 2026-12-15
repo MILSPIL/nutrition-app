@@ -128,7 +128,8 @@ test('K17 health віддає startedAt як мілісекунди, лише з
   assert.deepEqual(good, { ok: true, code: 'ок', startedAt: Date.UTC(2026, 11, 15, 10, 16, 40) });
   for (const value of [undefined, null, 17, 'вчора', '2026-12-15', {}]) {
     const result = await classifyHealth(json(200, { ok: true, startedAt: value }));
-    assert.deepEqual(result, { ok: true, code: 'ок', startedAt: null }, String(value));
+    // Absent or invalid: the old shape, unchanged for the existing probe contract.
+    assert.deepEqual(result, { ok: true, code: 'ок' }, String(value));
   }
 });
 

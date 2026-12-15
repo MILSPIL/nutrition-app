@@ -41,7 +41,7 @@ export default {
     });
 
     const state = env.UPTIME_STATE.get(env.UPTIME_STATE.idFromName('main'));
-    const { outbox, summary } = await state.apply(t, { ok: run.ok, last: run.last }, env.MESSAGE_PREFIX ?? '');
+    const { outbox, summary } = await state.apply(t, { ok: run.ok, last: run.last, startedAt: run.startedAt }, env.MESSAGE_PREFIX ?? '');
 
     // Without secrets (the window between deploy and `wrangler secret put`) the queue just waits.
     const secrets = Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID);
