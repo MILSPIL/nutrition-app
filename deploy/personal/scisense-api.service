@@ -3,12 +3,16 @@ Description=SciSense personal meal tracker
 After=network-online.target scisense-y.socket scisense-w.socket scisense-payer.socket
 Wants=network-online.target
 Requires=scisense-y.socket scisense-w.socket scisense-payer.socket
+# Stage 2: no cap on restart attempts; a broken start keeps retrying every RestartSec.
+StartLimitIntervalSec=0
 [Service]
 Type=notify
 NotifyAccess=all
-WatchdogSec=2s
+# 20 s: a paused event loop under load is not a crash; a hang is still killed and restarted.
+WatchdogSec=20s
 WatchdogSignal=SIGKILL
-TimeoutStartSec=15s
+# Normal start is 13-15 s (roles answer first); nightly needrestart under load needs headroom.
+TimeoutStartSec=60s
 TimeoutStopSec=5s
 TimeoutAbortSec=1s
 User=scisense
@@ -40,7 +44,10 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=
 AmbientCapabilities=
 KillMode=control-group
-Restart=no
+# Stage 2: any exit, kill or timeout restarts after a fixed 10 s. `systemctl stop` does not.
+# Exit codes: 0 stop, 1 failed close, 70 crash, 71 refused start (server/main-core.mjs).
+Restart=always
+RestartSec=10s
 StandardOutput=null
 StandardError=null
 [Install]
