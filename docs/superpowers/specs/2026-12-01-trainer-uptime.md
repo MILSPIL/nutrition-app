@@ -72,7 +72,7 @@ Cloudflare Worker `scisense-uptime` в акаунті зони `ntzg.pp.ua`, Cro
 
 ### Стан у Durable Object (повний перелік)
 
-- Верхній рівень: `v`, `lastRunAt`, `phase` (`ok`, `suspect`, `down`), `failStreak`, `firstFailureAt`, `remindersSent`, `installedAt`, `lastStartedAt`, `lastRestartNoticeAt` (останні два заповнює Е2), `nextId`.
+- Верхній рівень: `v`, `lastRunAt`, `phase` (`ok`, `suspect`, `down`), `failStreak`, `firstFailureAt`, `remindersSent`, `installedAt`, `lastStartedAt`, `lastRestartNoticeAt`, `restartsUnreported` (останні три заповнює Е2; документ етапу 1 без них доповнюється при першому прогоні), `nextId`.
 - `months`, запис на місяць за Києвом (ключ `РРРР-ММ`, зберігаються останні 13): `runs`, `failedRuns`, `episodes`, `gaps`, `restarts` (Е2), `reported`.
 - `outbox`: `id`, `kind` (`install`, `alarm`, `reminder`, `recovery`, `restart`, `monthly`), `episode` (час першої невдачі епізоду або порожньо), `data` (факти для тексту: в `alarm` класи двох запитів, у `monthly` місяць і кількість збоїв; в інших порожньо), `createdAt`, `attempts`, `lastCode`. Готовий текст у стані не зберігається: він складається щоразу, коли черга видається на надсилання.
 

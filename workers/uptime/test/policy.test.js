@@ -384,7 +384,7 @@ test('стан: повний перелік полів і незмінність
   const doc = emptyDoc();
   assert.deepEqual(Object.keys(doc).sort(), [
     'failStreak', 'firstFailureAt', 'installedAt', 'lastRestartNoticeAt', 'lastRunAt', 'lastStartedAt',
-    'months', 'nextId', 'outbox', 'phase', 'remindersSent', 'v',
+    'months', 'nextId', 'outbox', 'phase', 'remindersSent', 'restartsUnreported', 'v',
   ]);
   const frozen = structuredClone(doc);
   const result = applyRun(doc, T0, FAIL);

@@ -33,6 +33,7 @@ export function emptyDoc() {
     installedAt: 0,
     lastStartedAt: null,       // stage 2: process start time reported by the API
     lastRestartNoticeAt: null, // stage 2
+    restartsUnreported: 0,     // stage 2: restarts held back by the hourly limit
     months: {},                // 'YYYY-MM' in Kyiv time -> counters
     outbox: [],                // undelivered messages, oldest first
     nextId: 1,
@@ -48,6 +49,14 @@ function kyiv(t) {
   const parts = {};
   for (const { type, value } of formatter.formatToParts(new Date(t))) if (type !== 'literal') parts[type] = value;
   return parts;
+}
+
+// 1 раз, 2-4 рази, 5+ разів (11-14 разів).
+function times(n) {
+  const d = n % 10, dd = n % 100;
+  if (d === 1 && dd !== 11) return 'раз';
+  if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return 'рази';
+  return 'разів';
 }
 
 const monthKey = t => { const p = kyiv(t); return `${p.year}-${p.month}`; };
@@ -84,7 +93,9 @@ const TEXT = {
   recovery: (m, now) =>
     `Тренер SciSense знову працює. Не відповідав з ${stamp(m.episode, now)} до ${stamp(m.createdAt, now)}`
     + ` (${duration(m.createdAt - m.episode)}).`,
-  restart: (m, now) => `Тренер SciSense перезапускався о ${stamp(m.data.at, now)} і працює.`,
+  restart: (m, now) => (m.data.count > 1
+    ? `Тренер SciSense перезапускався ${m.data.count} ${times(m.data.count)} після попереднього повідомлення, востаннє о ${stamp(m.data.at, now)}, і працює.`
+    : `Тренер SciSense перезапускався о ${stamp(m.data.at, now)} і працює.`),
   monthly: (m, now, phase) =>
     `Сторож тренера працює. За ${MONTH_NAMES[Number(m.data.month.slice(5)) - 1]} збоїв: ${m.data.episodes}.`
     + (phase === 'down' ? ' Зараз тренер не відповідає.' : ''),
@@ -105,6 +116,10 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
     return { doc: current, outbox: [], duplicate: true, summary: summarize(current, true) };
   }
   const doc = structuredClone(current);
+  // A document saved by stage 1 has no stage 2 fields: undefined would never equal null.
+  doc.lastStartedAt ??= null;
+  doc.lastRestartNoticeAt ??= null;
+  doc.restartsUnreported ??= 0;
   // A queue entry keeps facts, not a finished text: `episode` is the first failure of its outage,
   // `data` whatever else the text needs (see TEXT).
   const queue = (kind, episode = null, data = null) => {
@@ -127,6 +142,7 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
   // 3. Counters of the current Kyiv month.
   const thisMonth = monthKey(t);
   const counters = month(thisMonth);
+  counters.restarts ??= 0; // a month opened by stage 1
   if (doc.lastRunAt && t - doc.lastRunAt > GAP) counters.gaps += 1;
   counters.runs += 1;
   if (!run.ok) counters.failedRuns += 1;
@@ -173,9 +189,13 @@ export function applyRun(current, t, run, { prefix = '' } = {}) {
       counters.restarts += 1;
       const quiet = priorPhase === 'ok' && inNightWindow(startedAt);
       const hourly = doc.lastRestartNoticeAt === null || t - doc.lastRestartNoticeAt >= HOUR;
-      if (priorPhase !== 'down' && !quiet && hourly) {
-        queue('restart', null, { at: startedAt });
-        doc.lastRestartNoticeAt = t;
+      if (priorPhase !== 'down' && !quiet) {
+        doc.restartsUnreported += 1;
+        if (hourly) {
+          queue('restart', null, { at: startedAt, count: doc.restartsUnreported });
+          doc.lastRestartNoticeAt = t;
+          doc.restartsUnreported = 0;
+        }
       }
     }
     doc.lastStartedAt = startedAt;

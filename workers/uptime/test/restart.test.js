@@ -144,3 +144,27 @@ test('K17 runCheck повертає startedAt живої спроби, у нев
   const bad = await runCheck({ fetch: dead, sleep: async () => {}, base: 'https://t.test', origin: 'https://t.test', t: T0 });
   assert.equal(bad.startedAt, null);
 });
+
+// Fable 15.12: the Durable Object already holds a stage 1 document without the stage 2 fields.
+test('K17 документ етапу 1 без нових полів: перший прогін лише запамʼятовує, далі перезапуск видно', () => {
+  const old = emptyDoc();
+  delete old.lastStartedAt; delete old.lastRestartNoticeAt;
+  let doc = ackResults(applyRun(old, T0 - 2 * STEP, OK(null)).doc, [{ id: 1, ok: true }]);
+  doc.months['2026-12'] = { runs: 5, failedRuns: 0, episodes: 0, gaps: 0, reported: false }; // no `restarts`
+  let result = applyRun(doc, T0 - STEP, OK(T0 - HOUR));
+  assert.deepEqual(result.outbox, []);
+  assert.equal(result.doc.months['2026-12'].restarts, 0);
+  doc = result.doc;
+  result = applyRun(doc, T0, OK(T0 - MIN));
+  assert.deepEqual(result.outbox.map(m => m.kind), ['restart']);
+  assert.equal(result.doc.months['2026-12'].restarts, 1);
+});
+
+test('K17 перезапуски, приховані годинною межею, названі числом у наступному повідомленні', () => {
+  const s = sim(T0 - STEP, T0 - HOUR);
+  assert.deepEqual(s.texts(s.run(T0, OK(T0 - MIN))), ['Тренер SciSense перезапускався о 13:59 і працює.']);
+  s.run(T0 + STEP, OK(T0 + STEP - MIN));
+  s.run(T0 + 2 * STEP, OK(T0 + 2 * STEP - MIN));
+  assert.deepEqual(s.texts(s.run(T0 + HOUR, OK(T0 + HOUR - MIN))),
+    ['Тренер SciSense перезапускався 3 рази після попереднього повідомлення, востаннє о 14:59, і працює.']);
+});
