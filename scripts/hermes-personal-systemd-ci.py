@@ -197,7 +197,7 @@ try:
     assert (slice_dir/'memory.max').read_text().strip()=='2147483648'
     assert (slice_dir/'memory.swap.max').read_text().strip()=='0'
     for scenario in ['happy','wrapper-kill','guardian-kill','guardian-stop','node-kill','node-stop','backpressure']:
-        ctl('stop','scisense-api.service',check=False);wait_for(empty_all)
+        ctl('stop','scisense-api.service',check=False);wait_for(empty_all,35)
         Path('/var/lib/scisense/stage.json').unlink(missing_ok=True)
         (root/'scenario.json').write_text(json.dumps({'scenario':scenario,'brokerGid':10005}))
         ctl('reset-failed',check=False);ctl('start','scisense-api.service')
@@ -222,7 +222,9 @@ try:
                     time.sleep(0.05)
                 node=int(ctl('show','scisense-api.service','-p','MainPID','--value'))
                 kill_owned(node,signal.SIGSTOP if scenario=='node-stop' else signal.SIGKILL)
-            wait_for(empty_all)
+            # Stage 2 (K15): WatchdogSec=20s, so a paused API is killed after 20 s, not 2 s.
+            # Under Restart=always the drained roles come back 10 s later; this checks the drain.
+            wait_for(empty_all,35)
             if scenario.startswith('guardian-') or scenario=='wrapper-kill':
                 result=wait_for(lambda: stage() if stage().get('stage') in ('drained','failed') else None)
                 assert result.get('passed') is True,result
