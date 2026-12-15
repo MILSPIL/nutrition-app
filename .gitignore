@@ -84,5 +84,6 @@ knowledge/trainer-program.md
 # Local voice/photo lab output and Worker secrets
 tmp/
 workers/meal-parser/.wrangler/
+workers/uptime/.wrangler/
 .dev.vars
 .env.local

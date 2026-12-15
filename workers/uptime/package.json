@@ -1,0 +1,1 @@
+{"name":"scisense-uptime","private":true,"type":"module","scripts":{"test":"node --test test/*.test.js","check":"wrangler deploy --dry-run --outdir /private/tmp/scisense-uptime-dry"},"devDependencies":{"wrangler":"4.151.3"}}

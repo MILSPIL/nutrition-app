@@ -27,6 +27,12 @@ jobs:
       - name: Install Worker dependencies
         run: npm ci --prefix workers/meal-parser
 
+      - name: Install uptime Worker dependencies
+        run: npm ci --prefix workers/uptime
+
+      - name: Uptime Worker tests
+        run: npm --prefix workers/uptime test
+
       - name: Setup Java for local Firestore emulator
         uses: actions/setup-java@v4
         with:

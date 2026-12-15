@@ -1,0 +1,49 @@
+name = "scisense-uptime"
+main = "src/index.js"
+compatibility_date = "2026-10-19"
+# No public address: the Worker has no fetch handler and must not get a workers.dev URL.
+workers_dev = false
+preview_urls = false
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+TARGET_BASE = "https://ntzg.pp.ua"
+TARGET_ORIGIN = "https://ntzg.pp.ua"
+MESSAGE_PREFIX = ""
+# Secrets (never in this file): TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
+
+[[durable_objects.bindings]]
+name = "UPTIME_STATE"
+class_name = "UptimeState"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UptimeState"]
+
+# Logs only. Tracing stays off: the Telegram URL carries the bot token in its path.
+[observability.logs]
+enabled = true
+
+# Temporary end-to-end rehearsal (spec K10): same code, a target that answers with the site page
+# instead of the API, and a visible message prefix. Deleted after the rehearsal.
+[env.test]
+name = "scisense-uptime-test"
+workers_dev = false
+preview_urls = false
+
+[env.test.triggers]
+crons = ["*/5 * * * *"]
+
+[env.test.vars]
+TARGET_BASE = "https://ntzg.pp.ua/__uptime-test"
+TARGET_ORIGIN = "https://ntzg.pp.ua"
+MESSAGE_PREFIX = "ТЕСТ: "
+
+[[env.test.durable_objects.bindings]]
+name = "UPTIME_STATE"
+class_name = "UptimeState"
+
+[env.test.observability.logs]
+enabled = true
